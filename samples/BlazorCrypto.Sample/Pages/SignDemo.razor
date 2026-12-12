@@ -1,0 +1,76 @@
+@implements IDisposable
+@inject ISubtleCrypto Subtle
+
+<section>
+    <h2>Signatures</h2>
+    <label for="sign-alg">Algorithm</label>
+    <select id="sign-alg" @bind="algorithm" @bind:after="ResetKeys">
+        <option value="Ed25519">Ed25519</option>
+        <option value="ECDSA">ECDSA P-256 / SHA-256</option>
+    </select>
+    <label for="sign-msg">Message</label>
+    <input id="sign-msg" @bind="messageText" @bind:event="oninput" />
+    <button @onclick="SignAsync">Sign</button>
+    <button @onclick="VerifyAsync" disabled="@(signature is null)">Verify</button>
+    @if (publicJwk is not null)
+    {
+        <div class="output">Public key (JWK): @publicJwk</div>
+    }
+    @if (signature is not null)
+    {
+        <div class="output">Signature: @Convert.ToHexStringLower(signature)</div>
+    }
+    @if (status is not null)
+    {
+        <div class="output @(statusOk ? "ok" : "error")">@status</div>
+    }
+</section>
+
+@code {
+    private string algorithm = "Ed25519";
+    private string messageText = "I agree to the terms.";
+    private CryptoKeyPair? keys;
+    private byte[]? signature;
+    private string? publicJwk;
+    private string? status;
+    private bool statusOk;
+
+    private ISignAlgorithm SignAlgorithm => algorithm == "Ed25519" ? NamedAlgorithm.Ed25519 : new EcdsaParams(DigestAlgorithm.Sha256);
+
+    private async Task SignAsync()
+    {
+        try
+        {
+            keys ??= await Subtle.GenerateKeyAsync(
+                algorithm == "Ed25519" ? NamedAlgorithm.Ed25519 : EcKeyGenParams.Ecdsa(NamedCurve.P256),
+                extractable: false,
+                KeyUsages.Sign | KeyUsages.Verify);
+            publicJwk = (await Subtle.ExportJwkAsync(keys.PublicKey)).ToJson();
+            signature = await Subtle.SignAsync(SignAlgorithm, keys.PrivateKey, Encoding.UTF8.GetBytes(messageText));
+            status = null;
+        }
+        catch (WebCryptoException ex)
+        {
+            status = ex.Name == "NotSupportedError" ? $"This browser does not support {algorithm}." : ex.Message;
+            statusOk = false;
+        }
+    }
+
+    private async Task VerifyAsync()
+    {
+        var valid = await Subtle.VerifyAsync(SignAlgorithm, keys!.PublicKey, signature!, Encoding.UTF8.GetBytes(messageText));
+        status = valid ? "Valid signature." : "Invalid signature: the message changed since it was signed.";
+        statusOk = valid;
+    }
+
+    private void ResetKeys()
+    {
+        keys?.Dispose();
+        keys = null;
+        signature = null;
+        publicJwk = null;
+        status = null;
+    }
+
+    public void Dispose() => keys?.Dispose();
+}

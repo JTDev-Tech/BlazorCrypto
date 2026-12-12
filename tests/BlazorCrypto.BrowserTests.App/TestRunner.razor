@@ -1,0 +1,50 @@
+@inject ICrypto Crypto
+
+<h1>BlazorCrypto browser tests</h1>
+
+@if (results is null)
+{
+    <p>Running…</p>
+}
+else
+{
+    <p id="status" data-state="done" data-passed="@results.Count(r => r.Passed)" data-failed="@results.Count(r => !r.Passed)">
+        @results.Count(r => r.Passed) passed, @results.Count(r => !r.Passed) failed.
+    </p>
+    <ul>
+        @foreach (var result in results)
+        {
+            <li class="@(result.Passed ? "pass" : "fail")">
+                @(result.Passed ? "✔" : "✘") @result.Name
+                @if (!result.Passed)
+                {
+                    <pre>@result.Error</pre>
+                }
+            </li>
+        }
+    </ul>
+    <pre id="results" hidden>@System.Text.Json.JsonSerializer.Serialize(results, ResultJsonContext.Default.ListTestResult)</pre>
+}
+
+@code {
+    private List<TestResult>? results;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var list = new List<TestResult>();
+        foreach (var (name, test) in new WebCryptoTests(Crypto).All())
+        {
+            try
+            {
+                await test();
+                list.Add(new TestResult(name, true, null));
+            }
+            catch (Exception ex)
+            {
+                list.Add(new TestResult(name, false, ex.ToString()));
+            }
+        }
+
+        results = list;
+    }
+}

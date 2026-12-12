@@ -1,0 +1,93 @@
+@inject ICrypto Crypto
+
+<section>
+    <h2>Password-based encryption (PBKDF2 + AES-GCM)</h2>
+    <p>Derives an AES-256-GCM key from the password with PBKDF2-SHA-256, then encrypts. The output is <code>salt ‖ iv ‖ ciphertext</code>, base64-encoded.</p>
+    <label for="enc-password">Password</label>
+    <input id="enc-password" type="password" @bind="password" />
+    <label for="enc-plain">Plaintext</label>
+    <textarea id="enc-plain" @bind="plaintext"></textarea>
+    <button @onclick="EncryptAsync" disabled="@busy">Encrypt</button>
+    <button @onclick="DecryptAsync" disabled="@busy">Decrypt</button>
+    <label for="enc-cipher">Ciphertext</label>
+    <textarea id="enc-cipher" @bind="ciphertext"></textarea>
+    @if (message is not null)
+    {
+        <div class="output @(failed ? "error" : "ok")">@message</div>
+    }
+</section>
+
+@code {
+    private const int Iterations = 600_000;
+    private string password = "correct horse battery staple";
+    private string plaintext = "Attack at dawn.";
+    private string ciphertext = "";
+    private string? message;
+    private bool failed;
+    private bool busy;
+
+    private ISubtleCrypto Subtle => Crypto.Subtle;
+
+    private async Task<CryptoKey> DeriveKeyAsync(byte[] salt)
+    {
+        using var baseKey = await Subtle.ImportKeyAsync(KeyFormat.Raw, Encoding.UTF8.GetBytes(password), NamedAlgorithm.Pbkdf2, false, KeyUsages.DeriveKey);
+        return await Subtle.DeriveKeyAsync(
+            new Pbkdf2Params(DigestAlgorithm.Sha256, salt, Iterations),
+            baseKey,
+            AesKeyGenParams.AesGcm(256),
+            extractable: false,
+            KeyUsages.Encrypt | KeyUsages.Decrypt);
+    }
+
+    private async Task EncryptAsync()
+    {
+        await RunAsync(async () =>
+        {
+            var salt = new byte[16];
+            var iv = new byte[12];
+            Crypto.GetRandomValues(salt);
+            Crypto.GetRandomValues(iv);
+
+            using var key = await DeriveKeyAsync(salt);
+            var encrypted = await Subtle.EncryptAsync(new AesGcmParams(iv), key, Encoding.UTF8.GetBytes(plaintext));
+            ciphertext = Convert.ToBase64String([.. salt, .. iv, .. encrypted]);
+            return $"Encrypted {plaintext.Length} characters.";
+        });
+    }
+
+    private async Task DecryptAsync()
+    {
+        await RunAsync(async () =>
+        {
+            var data = Convert.FromBase64String(ciphertext);
+            using var key = await DeriveKeyAsync(data[..16]);
+            var decrypted = await Subtle.DecryptAsync(new AesGcmParams(data.AsMemory(16, 12)), key, data.AsMemory(28));
+            plaintext = Encoding.UTF8.GetString(decrypted);
+            return "Decrypted and authenticated.";
+        });
+    }
+
+    private async Task RunAsync(Func<Task<string>> action)
+    {
+        busy = true;
+        try
+        {
+            message = await action();
+            failed = false;
+        }
+        catch (WebCryptoException ex) when (ex.Name == "OperationError")
+        {
+            message = "Decryption failed: wrong password or corrupted data.";
+            failed = true;
+        }
+        catch (Exception ex) when (ex is WebCryptoException or FormatException or ArgumentException)
+        {
+            message = ex.Message;
+            failed = true;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

@@ -1,0 +1,24 @@
+@inject ICrypto Crypto
+
+<section>
+    <h2>Random values</h2>
+    <p><code>crypto.getRandomValues()</code> and <code>crypto.randomUUID()</code> are synchronous.</p>
+    <button @onclick="Generate">Generate</button>
+    @if (uuid is not null)
+    {
+        <div class="output">UUID: @uuid<br />32 random bytes: @bytes</div>
+    }
+</section>
+
+@code {
+    private string? uuid;
+    private string? bytes;
+
+    private void Generate()
+    {
+        Span<byte> buffer = stackalloc byte[32];
+        Crypto.GetRandomValues(buffer);
+        bytes = Convert.ToHexStringLower(buffer);
+        uuid = Crypto.RandomUuid().ToString();
+    }
+}
