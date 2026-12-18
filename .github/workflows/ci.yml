@@ -3,7 +3,6 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
 
 env:
@@ -14,7 +13,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - uses: actions/setup-dotnet@v5
         with:
@@ -35,32 +34,12 @@ jobs:
       - name: Browser tests
         run: dotnet test --project tests/BlazorCrypto.BrowserTests -c Release --no-build
 
+      # Releases are packed and published by release.yml.
       - name: Pack
-        run: |
-          VERSION=0.0.0-ci.${{ github.run_number }}
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then VERSION="${GITHUB_REF_NAME#v}"; fi
-          dotnet pack src/BlazorCrypto -c Release -o artifacts -p:Version="$VERSION"
+        run: dotnet pack src/BlazorCrypto -c Release --no-build -o artifacts
 
       - uses: actions/upload-artifact@v5
         with:
           name: packages
           path: artifacts/*
 
-  publish:
-    # Pushes to nuget.org when a tag like v1.2.3 is pushed. Needs the NUGET_API_KEY repository secret.
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    environment: nuget
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          name: packages
-          path: artifacts
-
-      - uses: actions/setup-dotnet@v5
-        with:
-          dotnet-version: 10.0.x
-
-      - name: Push to nuget.org
-        run: dotnet nuget push "artifacts/*.nupkg" --api-key "${{ secrets.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
