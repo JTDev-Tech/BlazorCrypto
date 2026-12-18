@@ -1,0 +1,106 @@
+name: Release
+
+# Builds, tests and packs the NuGet package when a GitHub release is published.
+# The release tag is the package version, with or without a leading "v" (v1.2.0, 1.2.0, 1.3.0-beta.1).
+# The packages are uploaded as a workflow artifact, attached to the release and pushed to nuget.org with
+# trusted publishing: no stored API key, the NuGet/login action trades this run's GitHub OIDC token for a
+# short-lived one. That needs a trusted publishing policy on nuget.org for this repository and workflow file
+# (release.yml), and the NUGET_USER repository secret: the nuget.org profile name (not email) that owns the policy.
+
+on:
+  release:
+    types:
+      - published
+
+permissions:
+  contents: write # to attach the packages to the release
+  id-token: write # for nuget.org trusted publishing
+
+jobs:
+  build-test-pack:
+    runs-on: ubuntu-latest
+
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Get version from release tag
+        id: version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="${TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag '$TAG' is not a version (expected e.g. v1.2.0 or 1.2.0-beta.1)."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: dotnet restore BlazorCrypto.slnx
+
+      - name: Build
+        run: >
+          dotnet build BlazorCrypto.slnx --configuration Release --no-restore
+          -p:Version=${{ steps.version.outputs.version }}
+          -p:ContinuousIntegrationBuild=true
+
+      - name: Unit tests
+        run: dotnet test --project tests/BlazorCrypto.Tests --configuration Release --no-build
+
+      - name: Install Chromium
+        run: pwsh tests/BlazorCrypto.BrowserTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium
+
+      - name: Browser tests
+        run: dotnet test --project tests/BlazorCrypto.BrowserTests --configuration Release --no-build
+
+      - name: Pack
+        run: >
+          dotnet pack src/BlazorCrypto --configuration Release --no-build
+          --output artifacts
+          -p:Version=${{ steps.version.outputs.version }}
+          -p:ContinuousIntegrationBuild=true
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v5
+        with:
+          name: nuget-packages-${{ steps.version.outputs.version }}
+          path: |
+            artifacts/*.nupkg
+            artifacts/*.snupkg
+          if-no-files-found: error
+
+      - name: Attach packages to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" artifacts/*.nupkg artifacts/*.snupkg --clobber --repo "$GITHUB_REPOSITORY"
+
+      # Just before the push: the temporary API key is only valid for about an hour.
+      - name: Log in to NuGet (trusted publishing)
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push packages to NuGet
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
+          # The symbol package (.snupkg) next to the .nupkg is pushed with it.
+          # --skip-duplicate lets a re-run finish if the package was already pushed.
+          dotnet nuget push "artifacts/*.nupkg" \
+            --api-key "$NUGET_API_KEY" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate

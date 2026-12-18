@@ -188,6 +188,15 @@ Or point `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` at an existing Chromium or Chrome
 dotnet test --project tests/BlazorCrypto.BrowserTests
 ```
 
+## Releasing
+
+Publishing a GitHub release runs [`release.yml`](.github/workflows/release.yml), which builds and tests, packs with the release tag as the version (`v1.2.0`, `1.2.0` or `1.3.0-beta.1`), attaches the packages to the release and pushes them to nuget.org with [trusted publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored.
+
+One-time setup:
+
+1. On nuget.org, add a trusted publishing policy for repository owner `JTDev-Tech`, repository `BlazorCrypto` and workflow file `release.yml`.
+2. Add a `NUGET_USER` repository secret holding the nuget.org profile name (not email) that owns the policy.
+
 ## License
 
 [MIT](LICENSE)
