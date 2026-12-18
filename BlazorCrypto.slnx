@@ -3,6 +3,7 @@
     <Project Path="samples/BlazorCrypto.Sample/BlazorCrypto.Sample.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/BlazorCrypto.Messaging/BlazorCrypto.Messaging.csproj" />
     <Project Path="src/BlazorCrypto/BlazorCrypto.csproj" />
   </Folder>
   <Folder Name="/tests/">

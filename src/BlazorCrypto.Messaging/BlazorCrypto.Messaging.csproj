@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- End-to-end encrypted messages between two parties, built on BlazorCrypto.
+       Design: docs/messaging-design.md. This is an API skeleton: every member throws NotImplementedException. -->
+  <PropertyGroup>
+    <RootNamespace>BlazorCrypto.Messaging</RootNamespace>
+    <IsTrimmable>true</IsTrimmable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <!-- Not released until milestone 4 (see the design doc); then remove this and pack it in release.yml. -->
+    <IsPackable>false</IsPackable>
+    <PackageId>BlazorCrypto.Messaging</PackageId>
+    <Description>End-to-end encrypted messages between two parties for Blazor WebAssembly, built on BlazorCrypto and the browser Web Crypto API.</Description>
+    <PackageTags>blazor;webassembly;wasm;webcrypto;e2ee;end-to-end-encryption;messaging</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/JTDev-Tech/BlazorCrypto</PackageProjectUrl>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\BlazorCrypto\BlazorCrypto.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="BlazorCrypto.Messaging.Tests" />
+  </ItemGroup>
+
+</Project>

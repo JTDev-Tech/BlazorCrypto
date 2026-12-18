@@ -161,6 +161,7 @@ This library works in Blazor WebAssembly only. It does not work in Blazor Server
 | Path | |
 | --- | --- |
 | `src/BlazorCrypto` | The library (Razor class library; the JS shim is `wwwroot/blazorcrypto.js`). |
+| `src/BlazorCrypto.Messaging` | Planned end-to-end encrypted messaging library: API skeleton only, not packed yet. Design: [`docs/messaging-design.md`](docs/messaging-design.md). |
 | `samples/BlazorCrypto.Sample` | Demo app. Run with `dotnet run --project samples/BlazorCrypto.Sample`. |
 | `tests/BlazorCrypto.Tests` | Unit tests for everything that does not need a browser. |
 | `tests/BlazorCrypto.BrowserTests.App` | A WebAssembly app with in-browser tests against real Web Crypto, including known-answer tests from the RFCs. |
