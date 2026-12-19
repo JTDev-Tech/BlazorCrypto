@@ -28,16 +28,18 @@ public class CipherSuiteTests
     }
 
     [Fact]
-    public void P256_IsNotImplementedYet()
-    {
-        Assert.Throws<UnsupportedSuiteException>(CipherSuite.P256.EnsureImplemented);
-        CipherSuite.X25519Ed25519.EnsureImplemented();
-    }
+    public async Task IsSupportedAsync_ChecksItsArgument() =>
+        await Assert.ThrowsAsync<ArgumentNullException>(() => CipherSuite.X25519Ed25519.IsSupportedAsync(null!));
 
     [Fact]
-    public async Task IsSupportedAsync_IsFalseForUnimplementedSuites()
+    public void Suites_HaveTheirAlgorithms()
     {
-        Assert.False(await CipherSuite.P256.IsSupportedAsync(Crypto.Default.Subtle));
-        await Assert.ThrowsAsync<ArgumentNullException>(() => CipherSuite.X25519Ed25519.IsSupportedAsync(null!));
+        Assert.Equal("Ed25519", ((Algorithm)CipherSuite.X25519Ed25519.SignAlgorithm).Name);
+        Assert.Equal("X25519", ((Algorithm)CipherSuite.X25519Ed25519.AgreementKeyGen).Name);
+        var ecdsa = Assert.IsType<EcdsaParams>(CipherSuite.P256.SignAlgorithm);
+        Assert.Equal(DigestAlgorithm.Sha256, ecdsa.Hash);
+        Assert.Equal(NamedCurve.P256, Assert.IsType<EcKeyGenParams>(CipherSuite.P256.SigningKeyGen).NamedCurve);
+        Assert.Equal("ECDH", Assert.IsType<EcKeyImportParams>(CipherSuite.P256.AgreementKeyImport).Name);
+        Assert.All(CipherSuite.All, s => Assert.Equal(256, s.SharedSecretBits));
     }
 }

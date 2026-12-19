@@ -123,13 +123,13 @@ public sealed class PublicIdentity : IEquatable<PublicIdentity>
 
     /// <summary>The signing public key as a browser key, for verifying signatures.</summary>
     internal async ValueTask<CryptoKey> GetVerifyKeyAsync(ISubtleCrypto subtle) =>
-        verifyKey ??= await ImportAsync(subtle, SigningKey, NamedAlgorithm.Ed25519, KeyUsages.Verify).ConfigureAwait(false);
+        verifyKey ??= await ImportAsync(subtle, SigningKey, Suite.SigningKeyImport, KeyUsages.Verify).ConfigureAwait(false);
 
-    /// <summary>The agreement public key as a browser key, for X25519.</summary>
+    /// <summary>The agreement public key as a browser key, for X25519 or ECDH.</summary>
     internal async ValueTask<CryptoKey> GetAgreementKeyAsync(ISubtleCrypto subtle) =>
-        agreementPublicKey ??= await ImportAsync(subtle, AgreementKey, NamedAlgorithm.X25519, KeyUsages.None).ConfigureAwait(false);
+        agreementPublicKey ??= await ImportAsync(subtle, AgreementKey, Suite.AgreementKeyImport, KeyUsages.None).ConfigureAwait(false);
 
-    private static async Task<CryptoKey> ImportAsync(ISubtleCrypto subtle, ReadOnlyMemory<byte> key, NamedAlgorithm algorithm, KeyUsages usages)
+    private static async Task<CryptoKey> ImportAsync(ISubtleCrypto subtle, ReadOnlyMemory<byte> key, IKeyImportAlgorithm algorithm, KeyUsages usages)
     {
         try
         {
@@ -137,11 +137,11 @@ public sealed class PublicIdentity : IEquatable<PublicIdentity>
         }
         catch (WebCryptoException ex) when (ex.Name == "NotSupportedError")
         {
-            throw new UnsupportedSuiteException($"This browser does not support {algorithm.Name}.", ex);
+            throw new UnsupportedSuiteException($"This browser does not support {((Algorithm)algorithm).Name}.", ex);
         }
         catch (WebCryptoException ex)
         {
-            throw new MessageFormatException($"The public identity's {algorithm.Name} key is not a valid key.", ex);
+            throw new MessageFormatException($"The public identity's {((Algorithm)algorithm).Name} key is not a valid key.", ex);
         }
     }
 }

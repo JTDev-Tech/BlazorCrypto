@@ -33,8 +33,8 @@ else
     {
         var list = new List<TestResult>();
         var tests = new WebCryptoTests(Crypto).All()
-            .Concat(new MessagingTests(Crypto).All().Select(t => ("messaging: " + t.Name, t.Test)))
-            .Concat(new ProtectionTests(Crypto).All().Select(t => ("protection: " + t.Name, t.Test)));
+            .Concat(CipherSuite.All.SelectMany(suite => new MessagingTests(Crypto, suite).All().Select(t => ($"messaging [{suite}]: {t.Name}", t.Test))))
+            .Concat(CipherSuite.All.SelectMany(suite => new ProtectionTests(Crypto, suite).All().Select(t => ($"protection [{suite}]: {t.Name}", t.Test))));
         foreach (var (name, test) in tests)
         {
             try
