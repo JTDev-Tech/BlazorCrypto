@@ -54,7 +54,7 @@
                     <label for="@($"text-{party}")">Message to @Other(party)</label>
                     <input id="@($"text-{party}")" @bind="drafts[party]" @bind:event="oninput" @onkeydown="e => OnKeyDownAsync(e, party)" />
                     <label for="@($"image-{party}")">Image (optional, up to @(MaxImageBytes / (1024 * 1024)) MB)</label>
-                    <InputFile @key="@($"{party}-{sentCount}")" id="@($"image-{party}")" accept="image/*" OnChange="e => images[party] = e.File" />
+                    <InputFile @key="@($"{party}-{pickerVersions[party]}")" id="@($"image-{party}")" accept="image/*" OnChange="e => images[party] = e.File" />
                     <button @onclick="() => SendAsync(party)" disabled="@sending">Send</button>
                 </section>
             }
@@ -84,7 +84,8 @@
     private string? lastWire;
     private bool tamper;
     private bool sending;
-    private int sentCount; // changes the file pickers' keys, which clears them after a send
+    // Changing a party's picker key recreates its InputFile, which clears it after that party sends.
+    private readonly Dictionary<Party, int> pickerVersions = new() { [Party.Alice] = 0, [Party.Bob] = 0 };
     private readonly List<ChatEntry> log = [];
     private readonly Dictionary<Party, string> drafts = new() { [Party.Alice] = "Hi Bob! This is end-to-end encrypted.", [Party.Bob] = "" };
     private readonly Dictionary<Party, IBrowserFile?> images = new() { [Party.Alice] = null, [Party.Bob] = null };
@@ -133,6 +134,14 @@
             Attachment? image = null;
             if (file is not null)
             {
+                // Check before allocating: the buffer is sized from the file.
+                if (file.Size > MaxImageBytes)
+                {
+                    log.Add(new ChatEntry(from, Sent: true, "Not sent.", null, null,
+                        $"{file.Name} is {file.Size / (1024.0 * 1024):N1} MB; the limit is {MaxImageBytes / (1024 * 1024)} MB.", Failed: true));
+                    return;
+                }
+
                 byte[] bytes = new byte[file.Size];
                 await using Stream stream = file.OpenReadStream(MaxImageBytes);
                 await stream.ReadExactlyAsync(bytes);
@@ -170,7 +179,7 @@
 
             drafts[from] = "";
             images[from] = null;
-            sentCount++;
+            pickerVersions[from]++;
         }
         catch (Exception ex) when (ex is SecureMessagingException or IOException)
         {
