@@ -385,7 +385,9 @@ the message has been authenticated.
 
 ## 10. Size and memory
 
-The 20 MiB cap is checked before any work is done, on both sealing and opening. At the cap, opening a message holds
+The 20 MiB cap is checked before any cryptographic work is done, on both sealing and opening. When sealing, the
+serializer writes into a buffer that refuses to grow past the cap, so an oversized message is rejected while it is
+being serialized, not after it has been written out in full. At the cap, opening a message holds
 roughly four copies of it at once: the sealed bytes, the copy in JavaScript, the decrypted result in JavaScript, and
 the decrypted bytes back in .NET. That's about 80 MB peak, which is acceptable for photos. Video and large files would
 need a chunked (STREAM-style) format instead. That can come later as a new version byte, without changing the API.

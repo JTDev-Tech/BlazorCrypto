@@ -88,7 +88,8 @@ public sealed class SecureMessenger : ISecureMessenger
             throw new ArgumentException($"Unknown padding {padding}.", nameof(options));
         }
 
-        var content = new ArrayBufferWriter<byte>();
+        // Content can be at most the cap minus the fixed overhead; the writer stops the serializer at that point.
+        var content = new LimitedBufferWriter(Math.Max(0, this.options.MaxMessageSize - MessageFormat.MinMessageLength(suite)));
         byte[]? inner = null;
         try
         {
