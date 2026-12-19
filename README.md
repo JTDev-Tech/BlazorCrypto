@@ -146,6 +146,8 @@ Marker interfaces (`IEncryptAlgorithm`, `ISignAlgorithm`, `IKeyPairGenAlgorithm`
 - **`generateKey` has two overloads**, returning `CryptoKey` or `CryptoKeyPair` depending on the algorithm type.
 - **`randomUUID` returns a `Guid`**; `ToString()` gives the same text JavaScript returns.
 - **`CryptoKey` and `CryptoKeyPair` are `IDisposable`.** Disposing releases the handle to the browser key.
+- **`CryptoKey.FromJSObject` / `ToJSObject`** convert to and from the JavaScript `CryptoKey` object, for keys you keep
+  outside the library, such as non-extractable keys stored in IndexedDB. A key from `FromJSObject` owns the handle.
 - **No `CancellationToken`s.** Web Crypto operations can't be cancelled.
 
 ## Browser support
@@ -161,7 +163,7 @@ This library works in Blazor WebAssembly only. It does not work in Blazor Server
 | Path | |
 | --- | --- |
 | `src/BlazorCrypto` | The library (Razor class library; the JS shim is `wwwroot/blazorcrypto.js`). |
-| `src/BlazorCrypto.Messaging` | End-to-end encrypted messaging library, in progress: sealing and opening messages, with attachments, works (milestones 1 and 2); key protection, P-256 and the release are still to come, so it isn't packed yet. Design: [`docs/messaging-design.md`](docs/messaging-design.md). |
+| `src/BlazorCrypto.Messaging` | End-to-end encrypted messaging library, in progress: sealing and opening messages, attachments, and protecting keys with a PIN or a password work (milestones 1 to 3); P-256 and the release are still to come, so it isn't packed yet. Design: [`docs/messaging-design.md`](docs/messaging-design.md). |
 | `samples/BlazorCrypto.Sample` | Demo app. Run with `dotnet run --project samples/BlazorCrypto.Sample`. |
 | `tests/BlazorCrypto.Tests` | Unit tests for everything that does not need a browser. |
 | `tests/BlazorCrypto.BrowserTests.App` | A WebAssembly app with in-browser tests against real Web Crypto, including known-answer tests from the RFCs. |

@@ -33,6 +33,10 @@ export function toByteArray(value) {
 }
 
 export function describeKey(key) {
+    if (!(key instanceof CryptoKey)) {
+        throw new TypeError("The object is not a CryptoKey.");
+    }
+
     const algorithm = {};
     for (const prop in key.algorithm) {
         const value = key.algorithm[prop];

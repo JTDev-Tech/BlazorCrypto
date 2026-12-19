@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices.JavaScript;
+
 namespace BlazorCrypto.Messaging.Protection;
 
 /// <summary>
@@ -14,6 +16,7 @@ public interface IDeviceKeyStore
     ValueTask<CryptoKey?> GetAsync(Guid id);
 
     /// <summary>Adds a wrong PIN attempt and returns the total so far.</summary>
+    /// <exception cref="DeviceKeyNotFoundException">There is no device key with that ID.</exception>
     ValueTask<int> RecordFailedAttemptAsync(Guid id);
 
     /// <summary>Resets the wrong PIN count after a successful unlock.</summary>
@@ -27,20 +30,124 @@ public interface IDeviceKeyStore
 /// Keeps device keys in IndexedDB (database <c>BlazorCrypto.Messaging</c>, object store <c>deviceKeys</c>).
 /// IndexedDB stores the <see cref="CryptoKey"/> object itself, so its bytes can't be read by page scripts.
 /// </summary>
-public sealed class IndexedDbDeviceKeyStore : IDeviceKeyStore
+/// <remarks>IndexedDB errors (for example storage being unavailable) are thrown as <see cref="SecureMessagingException"/>.</remarks>
+public sealed partial class IndexedDbDeviceKeyStore : IDeviceKeyStore
 {
-    /// <inheritdoc/>
-    public ValueTask<Guid> CreateAsync() => throw new NotImplementedException();
+    private const string ModuleName = "BlazorCrypto.Messaging";
+    private const string ModuleUrl = "../_content/BlazorCrypto.Messaging/blazorcrypto.messaging.js";
+
+    private static readonly Lock ModuleLock = new();
+    private static Task<JSObject>? module;
 
     /// <inheritdoc/>
-    public ValueTask<CryptoKey?> GetAsync(Guid id) => throw new NotImplementedException();
+    public async ValueTask<Guid> CreateAsync()
+    {
+        await EnsureLoadedAsync().ConfigureAwait(false);
+        Guid id = Guid.NewGuid();
+        await RunAsync(() => CreateDeviceKey(Key(id))).ConfigureAwait(false);
+        return id;
+    }
 
     /// <inheritdoc/>
-    public ValueTask<int> RecordFailedAttemptAsync(Guid id) => throw new NotImplementedException();
+    public async ValueTask<CryptoKey?> GetAsync(Guid id)
+    {
+        await EnsureLoadedAsync().ConfigureAwait(false);
+        JSObject? key = await RunAsync(() => GetDeviceKey(Key(id))).ConfigureAwait(false);
+        return key is null ? null : CryptoKey.FromJSObject(key);
+    }
 
     /// <inheritdoc/>
-    public ValueTask ResetFailedAttemptsAsync(Guid id) => throw new NotImplementedException();
+    public async ValueTask<int> RecordFailedAttemptAsync(Guid id)
+    {
+        await EnsureLoadedAsync().ConfigureAwait(false);
+        int count = await RunAsync(() => RecordFailedAttempt(Key(id))).ConfigureAwait(false);
+        return count >= 0 ? count : throw new DeviceKeyNotFoundException("The device key is not on this device.");
+    }
 
     /// <inheritdoc/>
-    public ValueTask DeleteAsync(Guid id) => throw new NotImplementedException();
+    public async ValueTask ResetFailedAttemptsAsync(Guid id)
+    {
+        await EnsureLoadedAsync().ConfigureAwait(false);
+        await RunAsync(() => ResetFailedAttempts(Key(id))).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DeleteAsync(Guid id)
+    {
+        await EnsureLoadedAsync().ConfigureAwait(false);
+        await RunAsync(() => DeleteDeviceKey(Key(id))).ConfigureAwait(false);
+    }
+
+    private static string Key(Guid id) => id.ToString("D");
+
+    private static async Task EnsureLoadedAsync()
+    {
+        // CryptoKey.FromJSObject needs BlazorCrypto's own module too.
+        await Crypto.InitializeAsync().ConfigureAwait(false);
+        Task<JSObject> load;
+        lock (ModuleLock)
+        {
+            load = module ??= LoadModuleAsync();
+        }
+
+        await load.ConfigureAwait(false);
+    }
+
+    private static async Task<JSObject> LoadModuleAsync()
+    {
+        try
+        {
+            return await JSHost.ImportAsync(ModuleName, ModuleUrl).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Allow a later call to retry.
+            lock (ModuleLock)
+            {
+                module = null;
+            }
+
+            throw;
+        }
+    }
+
+    private static async Task<T> RunAsync<T>(Func<Task<T>> action)
+    {
+        try
+        {
+            return await action().ConfigureAwait(false);
+        }
+        catch (JSException ex)
+        {
+            throw new SecureMessagingException($"The device key store failed: {ex.Message}", ex);
+        }
+    }
+
+    private static async Task RunAsync(Func<Task> action)
+    {
+        try
+        {
+            await action().ConfigureAwait(false);
+        }
+        catch (JSException ex)
+        {
+            throw new SecureMessagingException($"The device key store failed: {ex.Message}", ex);
+        }
+    }
+
+    [JSImport("createDeviceKey", ModuleName)]
+    private static partial Task CreateDeviceKey(string id);
+
+    [JSImport("getDeviceKey", ModuleName)]
+    private static partial Task<JSObject?> GetDeviceKey(string id);
+
+    [JSImport("recordFailedAttempt", ModuleName)]
+    [return: JSMarshalAs<JSType.Promise<JSType.Number>>]
+    private static partial Task<int> RecordFailedAttempt(string id);
+
+    [JSImport("resetFailedAttempts", ModuleName)]
+    private static partial Task ResetFailedAttempts(string id);
+
+    [JSImport("deleteDeviceKey", ModuleName)]
+    private static partial Task DeleteDeviceKey(string id);
 }
