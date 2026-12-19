@@ -29,4 +29,8 @@ public sealed class SealedMessage
 /// <param name="Sender">The sender, whose signature was verified.</param>
 /// <param name="MessageId">The sender's random message ID. Not checked for replays; see <see cref="ISecureMessenger"/>.</param>
 /// <param name="SentAt">When the sender says the message was sealed. Signed, but set by the sender's clock.</param>
-public sealed record OpenedMessage<T>(T Message, PublicIdentity Sender, Guid MessageId, DateTimeOffset SentAt);
+/// <param name="RecipientFingerprints">
+/// The <see cref="PublicIdentity.Fingerprint"/> of every recipient, in the sender's order, yours included. Signed by
+/// the sender; the server that carried the message only sees how many there are.
+/// </param>
+public sealed record OpenedMessage<T>(T Message, PublicIdentity Sender, Guid MessageId, DateTimeOffset SentAt, IReadOnlyList<ReadOnlyMemory<byte>> RecipientFingerprints);

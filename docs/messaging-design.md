@@ -6,7 +6,8 @@ package with BlazorCrypto's version. Fixed test vectors are in [`test-vectors`](
 
 ## 1. Goal
 
-Let two parties exchange end-to-end encrypted messages from Blazor WebAssembly. A message is any C# object
+Let two parties exchange end-to-end encrypted messages from Blazor WebAssembly. A message can also go to several
+recipients at once, including the sender, so they can read what they sent on another device. A message is any C# object
 (`SealAsync<T>` / `OpenAsync<T>`). It can be anything from a line of text to an object carrying a full-size image.
 The server, or any other channel in between, only ever sees opaque bytes.
 
@@ -18,6 +19,7 @@ It never transports anything: sending, storing and routing the sealed bytes is t
 | Topic | Decision |
 | --- | --- |
 | Security model | **Sealed messages**: every message is self-contained, with a fresh ephemeral key and the sender's signature. No session state. |
+| Recipients | **1 to 64 per message.** The content is encrypted once and its key wrapped for each recipient; `SealOptions.IncludeSender` adds the sender. |
 | Serialization | **Pluggable** `IMessageSerializer<T>`. The default is System.Text.Json with source generation (`JsonTypeInfo<T>`, trim/AOT safe). Binary content travels as raw bytes in an attachment section, not as base64. |
 | Algorithms | **Versioned cipher suites**, with the suite ID in every message. Suite 1 is X25519 + Ed25519; suite 2 is P-256 ECDH + ECDSA. |
 | Size | **One-shot** AES-GCM over the whole message, capped at **20 MiB** by default (configurable). |
@@ -33,7 +35,8 @@ including the server that relays them:
 - **Confidentiality** of the content and attachments.
 - **Integrity**: any change to a sealed message is detected.
 - **Sender authentication**: the recipient learns which identity sent the message.
-- **Recipient binding**: a message signed for Bob can't be re-encrypted and forwarded to Carol as if it had been sent to her.
+- **Recipient binding**: a message signed for Bob can't be re-encrypted and forwarded to Carol as if it had been sent
+  to her, and nobody can add or remove a recipient of a multi-recipient message.
 - **Hidden sender**: the sender's identity is inside the encryption, so the relay can't read it from the message.
 - **Sender-side forward secrecy**: the ephemeral private key is discarded after sealing, so a later leak of
   the sender's keys doesn't expose messages they sent.
@@ -46,6 +49,8 @@ including the server that relays them:
 - **Replays.** A message can be delivered twice. Each message carries a random `MessageId` and the sender's
   timestamp, and both are signed; deduplicating is up to the app.
 - **Metadata.** Who talks to whom, when, and roughly how much. Optional padding (section 6.5) hides exact sizes.
+  The relay also sees how many recipients a message has, though not who they are.
+- **Recipients hiding from each other.** Every recipient of a message can see the full recipient list.
 - **Deniability.** Signatures are non-repudiable: the recipient can prove to a third party that the sender signed the message.
 - **A compromised endpoint**, such as XSS, a malicious browser extension or a tampered app bundle. A web app can't defend against code running in its own origin.
 - **A server that learns the backup password.** It could unwrap the backup. Keeping the backup password away from
@@ -237,54 +242,81 @@ All integers are big-endian. `||` is concatenation.
 ### 6.1 Outer message (what the app stores and sends)
 
 ```
-SealedMessage = header || AES-256-GCM(key, iv, aad = header, plaintext = inner)   (16-byte tag at the end)
+SealedMessage = envelope || AES-256-GCM(content key, content iv, aad = envelope, plaintext = inner)   (16-byte tag at the end)
 
-header        = version (1, = 0x01) || suite (1) || flags (1, = 0x00) || ephemeral agreement public key (32 | 65)
+envelope      = header || stanza * recipient count || content iv (12)
+header        = version (1, = 0x01) || suite (1) || flags (1, = 0x00) || recipient count (1, 1..64)
+             || ephemeral agreement public key (32 | 65)
+stanza        = AES-256-GCM(kek_i, iv_i, aad = header, plaintext = content key (32))           (48 bytes)
 ```
 
-The header is authenticated as AES-GCM associated data, so changing the version, suite, flags or ephemeral key
-makes decryption fail. Non-zero flags are rejected in v1; they are reserved for later options.
+A message is encrypted once, with a random content key and IV, however many recipients it has. The content key is
+then wrapped once per recipient in a **stanza**. All stanzas use the message's single ephemeral key, so adding a
+recipient costs one key agreement and 48 bytes, not a second copy of the content.
+
+- Stanzas carry no names. A relay sees only how many recipients a message has, not who they are. A recipient finds
+  its stanza by trying each one; a stanza that isn't theirs fails its GCM tag, which is cheap.
+- Each stanza is bound to the header, and the content to the whole envelope, so changing the version, suite, flags,
+  count, ephemeral key, any stanza or the IV makes opening fail. Non-zero flags are rejected in v1; they are
+  reserved for later options.
+- More than 64 recipients is refused when sealing and when opening.
 
 ### 6.2 Key derivation
 
 ```
-shared  = ECDH / X25519 (ephemeral private key, recipient agreement public key)     [deriveBits, full length]
-okm     = HKDF-SHA-256(ikm  = shared,
-                       salt = ephemeral public key || recipient agreement public key,
-                       info = "BlazorCrypto.Messaging/v1/seal" || suite, length = 44 bytes)
-key, iv = okm[0..32], okm[32..44]
+For each recipient i:
+shared_i      = ECDH / X25519 (ephemeral private key, recipient_i agreement public key)     [deriveBits, full length]
+okm_i         = HKDF-SHA-256(ikm  = shared_i,
+                             salt = ephemeral public key || recipient_i agreement public key,
+                             info = "BlazorCrypto.Messaging/v1/seal" || suite, length = 44 bytes)
+kek_i, iv_i   = okm_i[0..32], okm_i[32..44]
 ```
 
-Every message has a fresh ephemeral key, so each AES key is used exactly once and the derived IV is safe. The AES
-key is imported non-extractable, and the ephemeral key pair is discarded right after sealing.
+Every message has a fresh ephemeral key, and the salt includes each recipient's key, so every key-wrapping key is
+used exactly once and its derived IV is safe. The content key and IV come from `crypto.getRandomValues` and are used
+once. All keys are imported non-extractable, and the ephemeral key pair is discarded right after sealing.
 
-### 6.3 Inner plaintext (only the recipient sees this)
+### 6.3 Inner plaintext (only the recipients see this)
 
 ```
 inner      = message id (16, random) || sent at (8, Unix time in ms, from TimeProvider)
           || sender fingerprint (32) || signature (64)
+          || recipient fingerprints (32 * recipient count, in stanza order)
           || body || padding (zero bytes)
 body       = content length (4) || content || attachment count (2) || { attachment length (4) || attachment bytes }*
 ```
 
 `content` is what `IMessageSerializer<T>` produced. Attachment metadata (file name, media type) lives in the content.
 The attachment section holds only the raw bytes. A parser reads `body` exactly; whatever follows must be zero bytes
-(padding), or the message is rejected.
+(padding), or the message is rejected. A recipient fingerprint listed twice is rejected.
+
+The recipient list is inside the encryption, so only the recipients see it. Each recipient learns who else received
+the message; `OpenedMessage<T>.RecipientFingerprints` returns the list.
 
 ### 6.4 Signature
 
 ```
-signed   = "BlazorCrypto.Messaging/v1/sign" || header || recipient fingerprint || sender fingerprint
+signed   = "BlazorCrypto.Messaging/v1/sign" || envelope || recipient fingerprints || sender fingerprint
         || message id || sent at || SHA-256(body)
 signature = Sign(sender signing private key, signed)       [Ed25519, or ECDSA P-256 with SHA-256]
 ```
 
-- Covering the **header** binds the signature to this ephemeral key and suite.
-- Covering the **recipient fingerprint** stops a recipient from re-sealing a signed message to someone else.
+- Covering the **envelope** binds the signature to this ephemeral key, suite and every wrapped content key, so no
+  one can add, drop, reorder or replace a stanza.
+- Covering the **recipient fingerprints** fixes who the message is for. Opening also checks that the opener's own
+  fingerprint is in the list. Together these stop a recipient from re-sealing a signed message to someone else, or
+  quietly adding or removing a recipient.
 - `SHA-256(body)` is computed with `SubtleCrypto.digest`, so a 20 MB body isn't passed to the signing function a second time.
-- Opening a message decrypts it, finds the sender identity from its fingerprint (`ISenderResolver`, or an
-  `expectedSender` argument), checks that the sender's suite matches, then verifies the signature. Only after that is
-  the content deserialized, so the serializer never sees unauthenticated input.
+- Opening a message finds this identity's stanza, decrypts the content, finds the sender identity from its
+  fingerprint (`ISenderResolver`, or an `expectedSender` argument), checks that the sender's suite matches, checks
+  the recipient list, then verifies the signature. Only after that is the content deserialized, so the serializer
+  never sees unauthenticated input.
+
+### 6.4.1 Opening your own messages
+
+`SealOptions.IncludeSender = true` appends the sender's own identity to the recipients (unless it is already
+listed), so the sender can open the message later on any device where they unlock their identity, including a new
+device restored from the password backup (section 5.3). Without it, a sender cannot open what they sent.
 
 ### 6.5 Padding (optional)
 
@@ -294,10 +326,12 @@ are small, so the cost of padding is negligible for them. Images already vary wi
 
 ### 6.6 Overhead
 
-For suite 1, a message is 35 bytes of header + 120 bytes of fixed inner fields + 6 bytes of body framing + 16 bytes
-of tag = **177 bytes** more than the serialized content, plus 4 bytes per attachment. A short text message is
-about 200 bytes before base64. Suite 2's ephemeral key is 65 bytes, so its header is 68 bytes and the overhead is
-**210 bytes**; its signatures are 64 bytes too (IEEE P1363 `r || s`, as Web Crypto produces them).
+For suite 1 and one recipient, a message is 96 bytes of envelope (36 header + 48 stanza + 12 IV) + 152 bytes of
+fixed inner fields (120 + one 32-byte recipient fingerprint) + 6 bytes of body framing + 16 bytes of tag =
+**270 bytes** more than the serialized content, plus 4 bytes per attachment. Each further recipient adds **80
+bytes** (a 48-byte stanza and a 32-byte fingerprint), so a message the sender can also open is 350 bytes larger
+than its content. Suite 2's ephemeral key is 65 bytes, so its header is 69 bytes and the one-recipient overhead is
+**303 bytes**; its signatures are 64 bytes too (IEEE P1363 `r || s`, as Web Crypto produces them).
 
 ## 7. Serialization and attachments
 
@@ -341,17 +375,19 @@ public sealed record ChatMessage(string Text, Attachment? Photo);
 [JsonSerializable(typeof(ChatMessage))]
 internal sealed partial class AppJson : JsonSerializerContext;
 
-SealedMessage message = await messenger.SealAsync(new ChatMessage("hi", photo), AppJson.Default.ChatMessage, me, bob);
+SealedMessage message = await messenger.SealAsync(new ChatMessage("hi", photo), AppJson.Default.ChatMessage, me, bob,
+    new SealOptions { IncludeSender = true });               // me can open it too, on any device
+SealedMessage group = await messenger.SealAsync(chat, AppJson.Default.ChatMessage, me, [bob, carol]);
 await http.PostAsync(url, new ByteArrayContent(message.Data.ToArray()));
 
 // Receiving
 OpenedMessage<ChatMessage> opened = await messenger.OpenAsync(bytes, AppJson.Default.ChatMessage, me, contacts);
-// opened.Message, opened.Sender, opened.MessageId, opened.SentAt
+// opened.Message, opened.Sender, opened.MessageId, opened.SentAt, opened.RecipientFingerprints
 ```
 
 | Type | Role |
 | --- | --- |
-| `ISecureMessenger` / `SecureMessenger` | Entry point: create identities, seal and open messages. |
+| `ISecureMessenger` / `SecureMessenger` | Entry point: create identities, seal messages to one or more recipients, and open them. |
 | `CipherSuite` | Suite ID and name; `IsSupportedAsync(subtle)` probes the browser. |
 | `PrivateIdentity` | The four `CryptoKey`s and their `PublicIdentity`; `IDisposable`. |
 | `PublicIdentity` | Plain data: `Suite`, `Fingerprint`, `ToBytes()`, `ToString()`, `Parse()`, equality. |
@@ -359,11 +395,11 @@ OpenedMessage<ChatMessage> opened = await messenger.OpenAsync(bytes, AppJson.Def
 | `IDeviceKeyStore`, `IndexedDbDeviceKeyStore` | Where device keys live; IndexedDB by default. |
 | `SafetyNumber` | `Compute(a, b)` → 60-digit string. |
 | `SealedMessage` | `Data`, `MessageId`, `Suite`; base64url helpers. |
-| `OpenedMessage<T>` | `Message`, `Sender`, `MessageId`, `SentAt`. |
+| `OpenedMessage<T>` | `Message`, `Sender`, `MessageId`, `SentAt`, `RecipientFingerprints`. |
 | `IMessageSerializer<T>`, `JsonMessageSerializer<T>`, `Attachment`, `AttachmentCollection` | Serialization. |
 | `ISenderResolver` | Looks up a sender's `PublicIdentity` by fingerprint (the app's contact list). |
 | `IIdentityStore` | App-implemented storage for `PinProtectedIdentity` blobs on the device. |
-| `SecureMessagingOptions`, `SealOptions`, `MessagePadding` | `MaxMessageSize` (default 20 MiB), `TimeProvider`, padding. |
+| `SecureMessagingOptions`, `SealOptions`, `MessagePadding` | `MaxMessageSize` (default 20 MiB), `TimeProvider`, padding, `IncludeSender`. |
 | `SecureMessagingException` and derived types | Errors (section 9). |
 
 The members are `Task`-based because every operation goes through Web Crypto. Methods are generic over the message type `T`.
@@ -374,9 +410,9 @@ All derive from `SecureMessagingException : CryptographicException`:
 
 | Exception | When |
 | --- | --- |
-| `MessageFormatException` | Unknown version, non-zero flags, truncated or malformed data, non-zero padding, or over `MaxMessageSize`. |
-| `UnsupportedSuiteException` | Unknown suite ID, suites of the two identities differ, or the browser lacks the suite's algorithms. |
-| `MessageAuthenticationException` | AES-GCM decryption fails, or the signature doesn't verify. These are deliberately not told apart. |
+| `MessageFormatException` | Unknown version, non-zero flags, a recipient count outside 1 to 64, a recipient listed twice, truncated or malformed data, non-zero padding, or over `MaxMessageSize`. |
+| `UnsupportedSuiteException` | Unknown suite ID, the suites of the sender and a recipient differ, or the browser lacks the suite's algorithms. |
+| `MessageAuthenticationException` | No stanza is for this identity, AES-GCM decryption fails, this identity isn't in the signed recipient list, or the signature doesn't verify. These are deliberately not told apart. |
 | `UnknownSenderException` | The resolver returns no identity for the sender's fingerprint. |
 | `IncorrectPinException` | The PIN is wrong. Has `RemainingAttempts`. A changed blob fails the device-key layer first, as `MessageAuthenticationException`, and doesn't count as a wrong PIN. |
 | `PinAttemptsExceededException` | Too many wrong PINs: the device key was deleted. Restore from the password backup. |
@@ -401,16 +437,18 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
   flags, trailing non-zero padding, size cap), safety number rendering, attachment converter, Padmé lengths.
 - **Browser tests** (in the existing Playwright app): seal/open round trips for both suites, text and a 20 MB
   attachment, tampering of every header and body byte range, wrong recipient, wrong sender, suite mismatch,
-  re-sealing to a third party failing verification. For key protection: PIN and password round trips, wrong PIN
+  re-sealing to a third party failing verification. For several recipients: each one opening and seeing the signed
+  list, the sender opening their own copy with `IncludeSender`, swapping, removing, duplicating or miscounting
+  stanzas, 64 recipients, and invalid recipient lists. For key protection: PIN and password round trips, wrong PIN
   and password, the attempt limit deleting the device key, a PIN blob failing on another device, tampering with
   every blob field, iteration counts outside the bounds being rejected before PBKDF2 runs, and changing the PIN and password.
 - **Fixed test vectors**: [`test-vectors/messaging-v1.json`](test-vectors/messaging-v1.json), for both suites:
-  identities with their private keys, fingerprints, the safety number, two sealed messages (text; attachments with
-  Padmé padding), a password backup and a PIN blob with its device key. They are made by
+  identities with their private keys, fingerprints, the safety number, three sealed messages (text; attachments with
+  Padmé padding; one to the recipient and the sender), a password backup and a PIN blob with its device key. They are made by
   [`test-vectors/generate.py`](test-vectors/generate.py), a separate implementation of this document in Python, so
-  checking the library against them compares two implementations. The browser tests open every vector, unlock both
-  blobs and, with an internal hook that injects the ephemeral key and message ID (and a fixed `TimeProvider`), seal
-  each message again: byte for byte for suite 1; for P-256 everything but the signature, since Web Crypto's ECDSA
+  checking the library against them compares two implementations. The browser tests open every vector as each of its recipients, unlock both
+  blobs and, with internal hooks that inject the ephemeral key, content key, content IV and message ID (and a fixed
+  `TimeProvider`), seal each message again: byte for byte for suite 1; for P-256 everything but the signature, since Web Crypto's ECDSA
   signatures are randomized. Other implementations can check theirs against the same file.
 
 ## 12. Milestones
@@ -420,10 +458,10 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 3. **Key protection**: `IIdentityProtector`, both blob formats, the IndexedDB device key store and its JS module, the attempt limit, tests. **Done.** It added `CryptoKey.FromJSObject` / `ToJSObject` to BlazorCrypto, so a device key store, the library's or an app's own, can hand back keys it loads from IndexedDB.
 4. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites. **Done.** Each suite's Web Crypto algorithms live on `CipherSuite`, so the rest of the code has no suite-specific branches. Every browser test runs once per suite, and a conformance test opens a sealed message with raw Web Crypto calls and the constants in section 6, so a change to the format or to a suite's algorithms fails even when sealing and opening still agree.
 5. **Polish and release**: Padmé padding, test vectors, a two-party chat demo in the sample app, README, and packing the new package in `release.yml` (it ships with BlazorCrypto's version). **Done.** Padmé had come with milestone 1. It also added the `OpenAsync` overload that takes a `JsonTypeInfo<T>` and an expected sender.
+6. **Multiple recipients**: one message sealed to 1 to 64 recipients, with the content key wrapped per recipient and the signed recipient list; `SealOptions.IncludeSender` so the sender can open their own messages on other devices; `OpenedMessage<T>.RecipientFingerprints`. **Done.** It changed the v1 format before any release of the messaging package, so the version byte is still `0x01`.
 
 ## 13. Open questions
 
-- **Group messages, and reading sent messages on other devices**: sealing one message to several recipients (including the sender) by wrapping the content key once per recipient. That needs a new version; not in v1.
 - **Account recovery without the password**: a printed recovery key as a second way to unwrap the backup. Not in v1; a forgotten password means a new identity.
 - **Key rotation**: a signed statement from the old identity vouching for the new one would let contacts follow it automatically. Not in v1; the app can re-verify.
-- **Recipient hint**: v1 headers don't say who a message is for, which hides that from the relay but means an app with several identities has to try each one. A short, optional recipient hint could be a flag.
+- **Recipient hint**: v1 stanzas don't say who they are for, which hides that from the relay but means a recipient tries each stanza, and an app with several identities tries each identity. A short, optional recipient hint could be a flag.

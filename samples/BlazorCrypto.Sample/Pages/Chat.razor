@@ -9,9 +9,11 @@
     <p><a href="">&larr; Web Crypto demos</a></p>
     <h1>End-to-end encrypted chat</h1>
     <p class="lede">
-        Alice and Bob each have an identity made in this browser. Every message is sealed to the recipient with
-        BlazorCrypto.Messaging, passed across as bytes, then opened and checked on the other side. A real app would
-        send those bytes through its server, which could not read them.
+        Alice and Bob each have an identity made in this browser. Every message is sealed with
+        BlazorCrypto.Messaging to the recipient and to the sender, passed across as bytes, then opened and checked
+        on the other side. A real app would send those bytes through its server, which could not read them. The
+        sender's own messages are shown by opening the same sealed bytes with the sender's identity, as their other
+        devices would.
     </p>
 
     @if (error is not null)
@@ -148,10 +150,16 @@
                 image = new Attachment(bytes, file.ContentType, file.Name);
             }
 
-            // Sender side: seal to the recipient's public identity.
+            // Sender side: seal to the recipient, and to the sender so they can read it on any of their devices.
             SealedMessage sealedMessage = await Messenger.SealAsync(
-                new ChatMessage(text, image), ChatJson.Default.ChatMessage, IdentityOf(from), IdentityOf(to).PublicIdentity);
-            log.Add(new ChatEntry(from, Sent: true, text, ImageUrl(image), image?.FileName, $"sealed: {sealedMessage.Data.Length:N0} bytes"));
+                new ChatMessage(text, image), ChatJson.Default.ChatMessage, IdentityOf(from), IdentityOf(to).PublicIdentity,
+                new SealOptions { IncludeSender = true });
+
+            // The sender's copy is the same sealed bytes, opened with the sender's own identity.
+            OpenedMessage<ChatMessage> own = await Messenger.OpenAsync(
+                sealedMessage.Data, ChatJson.Default.ChatMessage, IdentityOf(from), IdentityOf(from).PublicIdentity);
+            log.Add(new ChatEntry(from, Sent: true, own.Message.Text, ImageUrl(own.Message.Image), own.Message.Image?.FileName,
+                $"sealed to {to} and {from}: {sealedMessage.Data.Length:N0} bytes; opened with {from}'s identity"));
 
             // In transit: these bytes are all a server would see.
             byte[] wire = sealedMessage.Data.ToArray();

@@ -18,6 +18,12 @@ public sealed class SealOptions
 {
     /// <summary>How to pad the message to hide its exact size. Default <see cref="MessagePadding.None"/>.</summary>
     public MessagePadding Padding { get; init; } = MessagePadding.None;
+
+    /// <summary>
+    /// Whether the sender is added as a recipient too, so the sender can open the message later, for example on
+    /// another device. Default <see langword="false"/>. Adds about 80 bytes; the content is encrypted only once.
+    /// </summary>
+    public bool IncludeSender { get; init; }
 }
 
 /// <summary>Padding applied before encryption.</summary>
