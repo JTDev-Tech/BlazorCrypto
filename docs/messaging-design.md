@@ -205,6 +205,13 @@ key's role. Changing any header byte, including the public identity or the itera
 wrapped keys, makes unwrapping fail. The unwrapped keys are imported with their suite's algorithms and the
 usages they need (`sign`, `deriveBits`), and can't be used for anything else.
 
+**Iteration bounds.** The iteration count is read from the blob *before* anything is authenticated: AES-GCM can
+only reject a changed count once PBKDF2 has already run. A tampered blob (a modified server backup, say) could
+otherwise ask for 2³¹ iterations and keep the browser busy for a long time before failing. So decoding a blob
+rejects any count outside **100,000 to 10,000,000** with `MessageFormatException`, before PBKDF2 runs. The
+`PinIterations` and `PasswordIterations` options must lie in the same range, which is checked when the options
+are validated. Raising the upper bound later is a library change, so old blobs stay readable.
+
 ### 5.5 API
 
 | Member of `IIdentityProtector` | |
@@ -215,9 +222,9 @@ usages they need (`sign`, `deriveBits`), and can't be used for anything else.
 | `RestoreBackupAsync(blob, password, extractable = false)` → `PrivateIdentity` | Unwraps a backup on any device. |
 | `ForgetDeviceAsync(blob)` | Deletes the blob's device key, for example on sign-out. |
 
-`PinProtectedIdentity` and `PasswordProtectedIdentity` expose `PublicIdentity`, `ToBytes()`, `FromBytes()` and
-base64url helpers. `IdentityProtectionOptions` holds `MaxPinAttempts` (10), `MinPinLength` (6),
-`PinIterations` (600,000) and `PasswordIterations` (600,000).
+`PinProtectedIdentity` and `PasswordProtectedIdentity` expose `PublicIdentity`, `ToBytes()` / `FromBytes()` and
+`ToBase64Url()` / `FromBase64Url()`. `IdentityProtectionOptions` holds `MaxPinAttempts` (10), `MinPinLength` (6),
+`PinIterations` (600,000) and `PasswordIterations` (600,000); both iteration options must be within the bounds above.
 
 There is no API to export an identity's private keys unwrapped. `IIdentityStore` stores `PinProtectedIdentity` blobs.
 
@@ -388,7 +395,7 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
   attachment, tampering of every header and body byte range, wrong recipient, wrong sender, suite mismatch,
   re-sealing to a third party failing verification. For key protection: PIN and password round trips, wrong PIN
   and password, the attempt limit deleting the device key, a PIN blob failing on another device, tampering with
-  every blob field, and changing the PIN and password.
+  every blob field, iteration counts outside the bounds being rejected before PBKDF2 runs, and changing the PIN and password.
 - **Fixed test vectors**: an internal hook lets the ephemeral key, message ID and timestamp be injected, so tests
   can check against stored sealed messages. Those vectors are published in the repository so other implementations can check theirs.
 
