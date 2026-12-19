@@ -1,0 +1,195 @@
+@page "/chat"
+@implements IDisposable
+@inject ICrypto Crypto
+@inject ISecureMessenger Messenger
+
+<PageTitle>Encrypted chat demo</PageTitle>
+
+<main>
+    <p><a href="">&larr; Web Crypto demos</a></p>
+    <h1>End-to-end encrypted chat</h1>
+    <p class="lede">
+        Alice and Bob each have an identity made in this browser. Every message is sealed to the recipient with
+        BlazorCrypto.Messaging, passed across as bytes, then opened and checked on the other side. A real app would
+        send those bytes through its server, which could not read them.
+    </p>
+
+    @if (error is not null)
+    {
+        <section><div class="output error">@error</div></section>
+    }
+    else if (alice is null || bob is null)
+    {
+        <p class="loading">Creating identities…</p>
+    }
+    else
+    {
+        <section>
+            <h2>Identities</h2>
+            <div>Cipher suite: <strong>@alice.Suite</strong>@(alice.Suite == CipherSuite.P256 ? " (this browser has no X25519/Ed25519)" : "")</div>
+            <label>Safety number: Alice and Bob would compare this to check they have each other's real keys</label>
+            <div class="output">@safetyNumber</div>
+            <label>Alice's public identity, the text she would share</label>
+            <div class="output">@alice.PublicIdentity</div>
+        </section>
+
+        <div class="parties">
+            @foreach (Party party in new[] { Party.Alice, Party.Bob })
+            {
+                <section>
+                    <h2>@party</h2>
+                    <ul class="messages">
+                        @foreach (ChatEntry entry in log.Where(e => e.Owner == party))
+                        {
+                            <li class="@(entry.Failed ? "failed" : entry.Sent ? "sent" : "")">
+                                @entry.Text
+                                @if (entry.ImageUrl is not null)
+                                {
+                                    <img src="@entry.ImageUrl" alt="@entry.ImageName" />
+                                }
+                                <div class="meta">@entry.Meta</div>
+                            </li>
+                        }
+                    </ul>
+                    <label for="@($"text-{party}")">Message to @Other(party)</label>
+                    <input id="@($"text-{party}")" @bind="drafts[party]" @bind:event="oninput" @onkeydown="e => OnKeyDownAsync(e, party)" />
+                    <label for="@($"image-{party}")">Image (optional, up to @(MaxImageBytes / (1024 * 1024)) MB)</label>
+                    <InputFile @key="@($"{party}-{sentCount}")" id="@($"image-{party}")" accept="image/*" OnChange="e => images[party] = e.File" />
+                    <button @onclick="() => SendAsync(party)" disabled="@sending">Send</button>
+                </section>
+            }
+        </div>
+
+        <section>
+            <h2>On the wire</h2>
+            <label class="check"><input type="checkbox" @bind="tamper" /> Change one byte of the next message in transit</label>
+            @if (lastWire is not null)
+            {
+                <div class="output">@lastWire</div>
+            }
+        </section>
+    }
+</main>
+
+@code {
+    // Below the library's 20 MiB message cap, leaving room for the text and the fixed overhead.
+    private const long MaxImageBytes = 19 * 1024 * 1024;
+
+    private enum Party { Alice, Bob }
+
+    private PrivateIdentity? alice;
+    private PrivateIdentity? bob;
+    private string? safetyNumber;
+    private string? error;
+    private string? lastWire;
+    private bool tamper;
+    private bool sending;
+    private int sentCount; // changes the file pickers' keys, which clears them after a send
+    private readonly List<ChatEntry> log = [];
+    private readonly Dictionary<Party, string> drafts = new() { [Party.Alice] = "Hi Bob! This is end-to-end encrypted.", [Party.Bob] = "" };
+    private readonly Dictionary<Party, IBrowserFile?> images = new() { [Party.Alice] = null, [Party.Bob] = null };
+
+    private static Party Other(Party party) => party == Party.Alice ? Party.Bob : Party.Alice;
+
+    private PrivateIdentity IdentityOf(Party party) => party == Party.Alice ? alice! : bob!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            // Prefer the modern curves; fall back to P-256 on browsers that lack them.
+            CipherSuite suite = await CipherSuite.X25519Ed25519.IsSupportedAsync(Crypto.Subtle) ? CipherSuite.X25519Ed25519 : CipherSuite.P256;
+            alice = await Messenger.CreateIdentityAsync(suite, extractable: false);
+            bob = await Messenger.CreateIdentityAsync(suite, extractable: false);
+            safetyNumber = SafetyNumber.Compute(alice.PublicIdentity, bob.PublicIdentity);
+        }
+        catch (SecureMessagingException ex)
+        {
+            error = $"This browser can't run the demo: {ex.Message}";
+        }
+    }
+
+    private async Task OnKeyDownAsync(KeyboardEventArgs e, Party party)
+    {
+        if (e.Key == "Enter")
+        {
+            await SendAsync(party);
+        }
+    }
+
+    private async Task SendAsync(Party from)
+    {
+        string text = drafts[from].Trim();
+        IBrowserFile? file = images[from];
+        if (sending || (text.Length == 0 && file is null))
+        {
+            return;
+        }
+
+        sending = true;
+        Party to = Other(from);
+        try
+        {
+            Attachment? image = null;
+            if (file is not null)
+            {
+                byte[] bytes = new byte[file.Size];
+                await using Stream stream = file.OpenReadStream(MaxImageBytes);
+                await stream.ReadExactlyAsync(bytes);
+                image = new Attachment(bytes, file.ContentType, file.Name);
+            }
+
+            // Sender side: seal to the recipient's public identity.
+            SealedMessage sealedMessage = await Messenger.SealAsync(
+                new ChatMessage(text, image), ChatJson.Default.ChatMessage, IdentityOf(from), IdentityOf(to).PublicIdentity);
+            log.Add(new ChatEntry(from, Sent: true, text, ImageUrl(image), image?.FileName, $"sealed: {sealedMessage.Data.Length:N0} bytes"));
+
+            // In transit: these bytes are all a server would see.
+            byte[] wire = sealedMessage.Data.ToArray();
+            if (tamper)
+            {
+                wire[wire.Length / 2] ^= 0x01;
+                tamper = false;
+            }
+
+            lastWire = $"{from} → {to}, {wire.Length:N0} bytes, {sealedMessage.Suite}: {Convert.ToHexStringLower(wire.AsSpan(0, Math.Min(48, wire.Length)))}…";
+
+            // Recipient side: open, decrypt and check the signature before the content is read.
+            try
+            {
+                OpenedMessage<ChatMessage> opened = await Messenger.OpenAsync(
+                    wire, ChatJson.Default.ChatMessage, IdentityOf(to), IdentityOf(from).PublicIdentity);
+                ChatMessage message = opened.Message;
+                log.Add(new ChatEntry(to, Sent: false, message.Text, ImageUrl(message.Image), message.Image?.FileName,
+                    $"from {from}, verified, sent {opened.SentAt.ToLocalTime():T}"));
+            }
+            catch (SecureMessagingException ex)
+            {
+                log.Add(new ChatEntry(to, Sent: false, "A message was rejected.", null, null, $"{ex.GetType().Name}: {ex.Message}", Failed: true));
+            }
+
+            drafts[from] = "";
+            images[from] = null;
+            sentCount++;
+        }
+        catch (Exception ex) when (ex is SecureMessagingException or IOException)
+        {
+            log.Add(new ChatEntry(from, Sent: true, "Not sent.", null, null, ex.Message, Failed: true));
+        }
+        finally
+        {
+            sending = false;
+        }
+    }
+
+    private static string? ImageUrl(Attachment? image) =>
+        image is null ? null : $"data:{image.MediaType ?? "application/octet-stream"};base64,{Convert.ToBase64String(image.Data.Span)}";
+
+    public void Dispose()
+    {
+        alice?.Dispose();
+        bob?.Dispose();
+    }
+
+    private sealed record ChatEntry(Party Owner, bool Sent, string Text, string? ImageUrl, string? ImageName, string Meta, bool Failed = false);
+}

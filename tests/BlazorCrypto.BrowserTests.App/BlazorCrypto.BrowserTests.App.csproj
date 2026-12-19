@@ -15,6 +15,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The fixed test vectors (docs/test-vectors), checked by TestVectorTests. -->
+    <EmbeddedResource Include="..\..\docs\test-vectors\messaging-v1.json" LogicalName="messaging-v1.json" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\BlazorCrypto\BlazorCrypto.csproj" />
     <ProjectReference Include="..\..\src\BlazorCrypto.Messaging\BlazorCrypto.Messaging.csproj" />
   </ItemGroup>

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
 
   <!-- End-to-end encrypted messages between two parties, built on BlazorCrypto.
-       Design: docs/messaging-design.md. Milestones 1 to 4 (seal/open, attachments, key protection, the P-256 suite) are implemented. -->
+       Design: docs/messaging-design.md. It ships with BlazorCrypto's version: release.yml packs both. -->
   <PropertyGroup>
     <RootNamespace>BlazorCrypto.Messaging</RootNamespace>
     <!-- Razor SDK: the IndexedDB device key store ships a JS module in wwwroot. -->
@@ -13,14 +13,22 @@
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
-    <!-- Not released until milestone 5 (see the design doc); then remove this and pack it in release.yml. -->
-    <IsPackable>false</IsPackable>
+    <!-- NuGet package -->
     <PackageId>BlazorCrypto.Messaging</PackageId>
+    <Version>0.1.0</Version>
     <Description>End-to-end encrypted messages between two parties for Blazor WebAssembly, built on BlazorCrypto and the browser Web Crypto API.</Description>
     <PackageTags>blazor;webassembly;wasm;webcrypto;e2ee;end-to-end-encryption;messaging</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageProjectUrl>https://github.com/JTDev-Tech/BlazorCrypto</PackageProjectUrl>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
+
+  <ItemGroup>
+    <SupportedPlatform Include="browser" />
+  </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\BlazorCrypto\BlazorCrypto.csproj" />
@@ -28,6 +36,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
     <InternalsVisibleTo Include="BlazorCrypto.Messaging.Tests" />
     <InternalsVisibleTo Include="BlazorCrypto.BrowserTests.App" />
   </ItemGroup>

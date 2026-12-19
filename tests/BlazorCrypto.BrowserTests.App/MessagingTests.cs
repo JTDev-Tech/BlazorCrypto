@@ -188,6 +188,11 @@ internal sealed class MessagingTests(ICrypto crypto, CipherSuite suite)
         SealedMessage reply = await SealAsync("Hi Alice", Bob, Alice);
         OpenedMessage<ChatMessage> openedReply = await messenger.OpenAsync(reply.Data, MessagingJson.Default.ChatMessage, Alice, new Contacts(Bob.PublicIdentity));
         Check.Equal("Hi Alice", openedReply.Message.Text);
+
+        // The JsonTypeInfo overload with an expected sender.
+        openedReply = await messenger.OpenAsync(reply.Data, MessagingJson.Default.ChatMessage, Alice, Bob.PublicIdentity);
+        Check.Equal("Hi Alice", openedReply.Message.Text);
+        await Check.ThrowsAsync<UnknownSenderException>(() => messenger.OpenAsync(reply.Data, MessagingJson.Default.ChatMessage, Alice, Alice.PublicIdentity));
     }
 
     private async Task Resolver()

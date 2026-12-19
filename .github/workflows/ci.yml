@@ -38,7 +38,9 @@ jobs:
 
       # Releases are packed and published by release.yml.
       - name: Pack
-        run: dotnet pack src/BlazorCrypto -c Release --no-build -o artifacts
+        run: |
+          dotnet pack src/BlazorCrypto -c Release --no-build -o artifacts
+          dotnet pack src/BlazorCrypto.Messaging -c Release --no-build -o artifacts
 
       - uses: actions/upload-artifact@v5
         with:

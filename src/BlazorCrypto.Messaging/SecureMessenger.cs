@@ -36,6 +36,18 @@ public sealed class SecureMessenger : ISecureMessenger
         }
     }
 
+    /// <summary>
+    /// Test hook for the fixed test vectors (design section 11): when set, it supplies the ephemeral key pair instead
+    /// of a freshly generated one. Never set it outside tests: reusing an ephemeral key reuses the message key and IV.
+    /// </summary>
+    internal Func<CipherSuite, Task<CryptoKeyPair>>? EphemeralKeySource { get; set; }
+
+    /// <summary>Test hook for the fixed test vectors: when set, it fills the message ID instead of random bytes.</summary>
+    internal SpanAction? MessageIdSource { get; set; }
+
+    /// <summary>Fills a span, for <see cref="MessageIdSource"/>.</summary>
+    internal delegate void SpanAction(Span<byte> destination);
+
     /// <inheritdoc/>
     public async Task<PrivateIdentity> CreateIdentityAsync(CipherSuite suite, bool extractable)
     {
@@ -115,7 +127,15 @@ public sealed class SecureMessenger : ISecureMessenger
 
             // The module is loaded by now (CreateEnvelopeAsync called crypto.subtle), so the synchronous call works.
             Span<byte> messageId = stackalloc byte[MessageFormat.MessageIdLength];
-            crypto.GetRandomValues(messageId);
+            if (MessageIdSource is { } messageIdSource)
+            {
+                messageIdSource(messageId);
+            }
+            else
+            {
+                crypto.GetRandomValues(messageId);
+            }
+
             long sentAt = this.options.TimeProvider.GetUtcNow().ToUnixTimeMilliseconds();
             MessageFormat.WriteInnerFields(inner, messageId, sentAt, sender.PublicIdentity.Fingerprint.Span);
             var id = new Guid(messageId, bigEndian: true);
@@ -173,6 +193,10 @@ public sealed class SecureMessenger : ISecureMessenger
     /// <inheritdoc/>
     public Task<OpenedMessage<T>> OpenAsync<T>(ReadOnlyMemory<byte> sealedMessage, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity recipient, ISenderResolver senders) =>
         OpenAsync(sealedMessage, new JsonMessageSerializer<T>(jsonTypeInfo), recipient, senders);
+
+    /// <inheritdoc/>
+    public Task<OpenedMessage<T>> OpenAsync<T>(ReadOnlyMemory<byte> sealedMessage, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity recipient, PublicIdentity expectedSender) =>
+        OpenAsync(sealedMessage, new JsonMessageSerializer<T>(jsonTypeInfo), recipient, expectedSender);
 
     private async Task<OpenedMessage<T>> OpenCoreAsync<T>(
         ReadOnlyMemory<byte> sealedMessage,
@@ -257,7 +281,9 @@ public sealed class SecureMessenger : ISecureMessenger
         CipherSuite suite = recipient.Suite;
         CryptoKey recipientKey = await recipient.GetAgreementKeyAsync(subtle).ConfigureAwait(false);
 
-        using CryptoKeyPair ephemeral = await subtle.GenerateKeyAsync(suite.AgreementKeyGen, false, KeyUsages.DeriveBits).ConfigureAwait(false);
+        using CryptoKeyPair ephemeral = EphemeralKeySource is { } source
+            ? await source(suite).ConfigureAwait(false)
+            : await subtle.GenerateKeyAsync(suite.AgreementKeyGen, false, KeyUsages.DeriveBits).ConfigureAwait(false);
         byte[] ephemeralPublic = await subtle.ExportKeyAsync(KeyFormat.Raw, ephemeral.PublicKey).ConfigureAwait(false);
         byte[] header = MessageFormat.BuildHeader(suite, ephemeralPublic);
         try

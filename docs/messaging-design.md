@@ -1,9 +1,8 @@
 # BlazorCrypto.Messaging: design
 
-Status: **in progress**. Milestones 1 to 4 (section 12) are implemented in
-[`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging): identities in both suites, fingerprints, safety
-numbers, sealing and opening messages with Padmé padding, attachments with the JSON converter, and key protection
-with a PIN and device key or a password. The release (milestone 5) is still to come.
+Status: **implemented**. All milestones (section 12) are done in
+[`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging), which ships as the `BlazorCrypto.Messaging` NuGet
+package with BlazorCrypto's version. Fixed test vectors are in [`test-vectors`](test-vectors).
 
 ## 1. Goal
 
@@ -405,8 +404,14 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
   re-sealing to a third party failing verification. For key protection: PIN and password round trips, wrong PIN
   and password, the attempt limit deleting the device key, a PIN blob failing on another device, tampering with
   every blob field, iteration counts outside the bounds being rejected before PBKDF2 runs, and changing the PIN and password.
-- **Fixed test vectors**: an internal hook lets the ephemeral key, message ID and timestamp be injected, so tests
-  can check against stored sealed messages. Those vectors are published in the repository so other implementations can check theirs.
+- **Fixed test vectors**: [`test-vectors/messaging-v1.json`](test-vectors/messaging-v1.json), for both suites:
+  identities with their private keys, fingerprints, the safety number, two sealed messages (text; attachments with
+  Padmé padding), a password backup and a PIN blob with its device key. They are made by
+  [`test-vectors/generate.py`](test-vectors/generate.py), a separate implementation of this document in Python, so
+  checking the library against them compares two implementations. The browser tests open every vector, unlock both
+  blobs and, with an internal hook that injects the ephemeral key and message ID (and a fixed `TimeProvider`), seal
+  each message again: byte for byte for suite 1; for P-256 everything but the signature, since Web Crypto's ECDSA
+  signatures are randomized. Other implementations can check theirs against the same file.
 
 ## 12. Milestones
 
@@ -414,7 +419,7 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 2. **Attachments**: `Attachment`, `AttachmentCollection` and the JSON converter, plus the 20 MB browser test. **Done.**
 3. **Key protection**: `IIdentityProtector`, both blob formats, the IndexedDB device key store and its JS module, the attempt limit, tests. **Done.** It added `CryptoKey.FromJSObject` / `ToJSObject` to BlazorCrypto, so a device key store, the library's or an app's own, can hand back keys it loads from IndexedDB.
 4. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites. **Done.** Each suite's Web Crypto algorithms live on `CipherSuite`, so the rest of the code has no suite-specific branches. Every browser test runs once per suite, and a conformance test opens a sealed message with raw Web Crypto calls and the constants in section 6, so a change to the format or to a suite's algorithms fails even when sealing and opening still agree.
-5. **Polish and release**: Padmé padding, test vectors, a two-party chat demo in the sample app, README, and packing the new package in `release.yml` (it ships with BlazorCrypto's version).
+5. **Polish and release**: Padmé padding, test vectors, a two-party chat demo in the sample app, README, and packing the new package in `release.yml` (it ships with BlazorCrypto's version). **Done.** Padmé had come with milestone 1. It also added the `OpenAsync` overload that takes a `JsonTypeInfo<T>` and an expected sender.
 
 ## 13. Open questions
 

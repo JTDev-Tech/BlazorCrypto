@@ -300,9 +300,13 @@ internal sealed class ProtectionTests(ICrypto crypto, CipherSuite suite)
     /// key bytes (fine for a test, not for real use) and imports a new non-extractable key for each caller, because
     /// callers dispose what they get.
     /// </summary>
-    private sealed class MemoryDeviceKeyStore(ISubtleCrypto subtle) : IDeviceKeyStore
+    /// <summary>A device key store in memory, for simulating several devices and for the test vectors' fixed device key.</summary>
+    internal sealed class MemoryDeviceKeyStore(ISubtleCrypto subtle) : IDeviceKeyStore
     {
         private readonly Dictionary<Guid, (byte[] Key, int Failures)> keys = [];
+
+        /// <summary>Adds a device key with a known ID and value.</summary>
+        public void Add(Guid id, byte[] key) => keys[id] = (key, 0);
 
         public int Count => keys.Count;
 
