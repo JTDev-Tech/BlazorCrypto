@@ -11,7 +11,10 @@ namespace BlazorCrypto.BrowserTests.App;
 
 public sealed record ChatMessage(string Text);
 
+public sealed record PhotoChat(string Text, Attachment? Photo);
+
 [JsonSerializable(typeof(ChatMessage))]
+[JsonSerializable(typeof(PhotoChat))]
 internal sealed partial class MessagingJson : JsonSerializerContext;
 
 /// <summary>Seal/open tests for BlazorCrypto.Messaging against the browser's real Web Crypto implementation.</summary>
@@ -47,6 +50,8 @@ internal sealed class MessagingTests(ICrypto crypto)
         yield return ("size cap applies when sealing and opening", SizeCap);
         yield return ("suites: mismatches and unimplemented suites throw", Suites);
         yield return ("custom serializer: attachments round trip (1 MB)", Attachments);
+        yield return ("JSON: an Attachment property travels as raw bytes", JsonAttachment);
+        yield return ("JSON: a 20 MiB message (the maximum) seals and opens; one byte more is refused", MaximumSize);
         yield return ("disposed identities throw ObjectDisposedException", Disposed);
     }
 
@@ -270,6 +275,57 @@ internal sealed class MessagingTests(ICrypto crypto)
         OpenedMessage<Photo> opened = await messenger.OpenAsync(sealedMessage.Data, new PhotoSerializer(), Bob, Alice.PublicIdentity);
         Check.Equal("cat.jpg", opened.Message.Name);
         Check.True(opened.Message.Data.Span.SequenceEqual(photo), "The attachment bytes should round trip.");
+    }
+
+    private async Task JsonAttachment()
+    {
+        await EnsureIdentitiesAsync();
+        byte[] photo = new byte[100_000];
+        RandomNumberGenerator.Fill(photo);
+        var message = new PhotoChat("look", new Attachment(photo, "image/jpeg", "cat.jpg"));
+
+        SealedMessage sealedMessage = await messenger.SealAsync(message, MessagingJson.Default.PhotoChat, Alice, Bob.PublicIdentity);
+        int contentLength = ContentLength(message);
+        Check.Equal(177 + contentLength + 4 + photo.Length, sealedMessage.Data.Length, "sealed length (no base64)");
+
+        OpenedMessage<PhotoChat> opened = await messenger.OpenAsync(sealedMessage.Data, MessagingJson.Default.PhotoChat, Bob, new Contacts(Alice.PublicIdentity));
+        Check.Equal("look", opened.Message.Text);
+        Check.Equal("image/jpeg", opened.Message.Photo!.MediaType);
+        Check.Equal("cat.jpg", opened.Message.Photo.FileName);
+        Check.True(opened.Message.Photo.Data.Span.SequenceEqual(photo), "The photo bytes should round trip.");
+
+        SealedMessage none = await messenger.SealAsync(new PhotoChat("no photo", null), MessagingJson.Default.PhotoChat, Alice, Bob.PublicIdentity);
+        Check.Equal(null, (await messenger.OpenAsync(none.Data, MessagingJson.Default.PhotoChat, Bob, new Contacts(Alice.PublicIdentity))).Message.Photo);
+    }
+
+    private async Task MaximumSize()
+    {
+        await EnsureIdentitiesAsync();
+        const int max = SecureMessagingOptions.DefaultMaxMessageSize;
+        int contentLength = ContentLength(new PhotoChat("big", new Attachment(Array.Empty<byte>(), "image/jpeg", "big.jpg")));
+        byte[] photo = new byte[max - 177 - contentLength - 4];
+        RandomNumberGenerator.Fill(photo);
+        byte[] photoHash = SHA256.HashData(photo);
+
+        SealedMessage sealedMessage = await messenger.SealAsync(new PhotoChat("big", new Attachment(photo, "image/jpeg", "big.jpg")), MessagingJson.Default.PhotoChat, Alice, Bob.PublicIdentity);
+        Check.Equal(max, sealedMessage.Data.Length, "sealed length");
+
+        OpenedMessage<PhotoChat> opened = await messenger.OpenAsync(sealedMessage.Data, MessagingJson.Default.PhotoChat, Bob, new Contacts(Alice.PublicIdentity));
+        Check.Bytes(photoHash, SHA256.HashData(opened.Message.Photo!.Data.Span), "SHA-256 of the 20 MiB photo");
+
+        byte[] tooLarge = new byte[photo.Length + 1];
+        await Check.ThrowsAsync<MessageFormatException>(() =>
+            messenger.SealAsync(new PhotoChat("big", new Attachment(tooLarge, "image/jpeg", "big.jpg")), MessagingJson.Default.PhotoChat, Alice, Bob.PublicIdentity));
+        await Check.ThrowsAsync<MessageFormatException>(() =>
+            messenger.OpenAsync((byte[])[.. sealedMessage.Data.Span, 0], MessagingJson.Default.PhotoChat, Bob, new Contacts(Alice.PublicIdentity)));
+    }
+
+    /// <summary>The serialized content length of a message; attachment references don't depend on the bytes' length.</summary>
+    private static int ContentLength(PhotoChat message)
+    {
+        var output = new ArrayBufferWriter<byte>();
+        new JsonMessageSerializer<PhotoChat>(MessagingJson.Default.PhotoChat).Serialize(message, output, new AttachmentCollection());
+        return output.WrittenCount;
     }
 
     private async Task Disposed()

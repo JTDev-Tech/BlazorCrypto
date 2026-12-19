@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
 
   <!-- End-to-end encrypted messages between two parties, built on BlazorCrypto.
-       Design: docs/messaging-design.md. Milestone 1 (core seal/open) is implemented; key protection is still a skeleton. -->
+       Design: docs/messaging-design.md. Milestones 1 and 2 (seal/open, attachments) are implemented; key protection is still a skeleton. -->
   <PropertyGroup>
     <RootNamespace>BlazorCrypto.Messaging</RootNamespace>
     <!-- Razor SDK: the IndexedDB device key store will ship a JS module in wwwroot (milestone 3). -->
