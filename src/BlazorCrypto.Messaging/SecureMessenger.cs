@@ -40,14 +40,13 @@ public sealed class SecureMessenger : ISecureMessenger
     public async Task<PrivateIdentity> CreateIdentityAsync(CipherSuite suite, bool extractable)
     {
         ArgumentNullException.ThrowIfNull(suite);
-        suite.EnsureImplemented();
 
         CryptoKeyPair? signing = null;
         CryptoKeyPair? agreement = null;
         try
         {
-            signing = await subtle.GenerateKeyAsync(NamedAlgorithm.Ed25519, extractable, KeyUsages.Sign | KeyUsages.Verify).ConfigureAwait(false);
-            agreement = await subtle.GenerateKeyAsync(NamedAlgorithm.X25519, extractable, KeyUsages.DeriveBits).ConfigureAwait(false);
+            signing = await subtle.GenerateKeyAsync(suite.SigningKeyGen, extractable, KeyUsages.Sign | KeyUsages.Verify).ConfigureAwait(false);
+            agreement = await subtle.GenerateKeyAsync(suite.AgreementKeyGen, extractable, KeyUsages.DeriveBits).ConfigureAwait(false);
             byte[] signingPublic = await subtle.ExportKeyAsync(KeyFormat.Raw, signing.PublicKey).ConfigureAwait(false);
             byte[] agreementPublic = await subtle.ExportKeyAsync(KeyFormat.Raw, agreement.PublicKey).ConfigureAwait(false);
             var identity = new PublicIdentity(suite, signingPublic, agreementPublic);
@@ -81,7 +80,6 @@ public sealed class SecureMessenger : ISecureMessenger
             throw new UnsupportedSuiteException($"The sender uses cipher suite {suite.Name} and the recipient {recipient.Suite.Name}.");
         }
 
-        suite.EnsureImplemented();
         MessagePadding padding = options?.Padding ?? MessagePadding.None;
         if (padding is not (MessagePadding.None or MessagePadding.Padme))
         {
@@ -130,7 +128,7 @@ public sealed class SecureMessenger : ISecureMessenger
                 inner.AsSpan(MessageFormat.MessageIdOffset, MessageFormat.MessageIdLength),
                 sentAt,
                 bodyHash);
-            byte[] signature = await subtle.SignAsync(NamedAlgorithm.Ed25519, sender.SigningKey, signedData).ConfigureAwait(false);
+            byte[] signature = await subtle.SignAsync(suite.SignAlgorithm, sender.SigningKey, signedData).ConfigureAwait(false);
             if (signature.Length != suite.SignatureLength)
             {
                 throw new SecureMessagingException($"The browser returned a {signature.Length}-byte signature; suite {suite.Name} needs {suite.SignatureLength}.");
@@ -216,7 +214,7 @@ public sealed class SecureMessenger : ISecureMessenger
             bool valid;
             try
             {
-                valid = await subtle.VerifyAsync(NamedAlgorithm.Ed25519, verifyKey, fields.Signature, signedData).ConfigureAwait(false);
+                valid = await subtle.VerifyAsync(suite.SignAlgorithm, verifyKey, fields.Signature, signedData).ConfigureAwait(false);
             }
             catch (WebCryptoException ex)
             {
@@ -257,10 +255,9 @@ public sealed class SecureMessenger : ISecureMessenger
     internal async Task<Envelope> CreateEnvelopeAsync(PublicIdentity recipient)
     {
         CipherSuite suite = recipient.Suite;
-        suite.EnsureImplemented();
         CryptoKey recipientKey = await recipient.GetAgreementKeyAsync(subtle).ConfigureAwait(false);
 
-        using CryptoKeyPair ephemeral = await subtle.GenerateKeyAsync(NamedAlgorithm.X25519, false, KeyUsages.DeriveBits).ConfigureAwait(false);
+        using CryptoKeyPair ephemeral = await subtle.GenerateKeyAsync(suite.AgreementKeyGen, false, KeyUsages.DeriveBits).ConfigureAwait(false);
         byte[] ephemeralPublic = await subtle.ExportKeyAsync(KeyFormat.Raw, ephemeral.PublicKey).ConfigureAwait(false);
         byte[] header = MessageFormat.BuildHeader(suite, ephemeralPublic);
         try
@@ -297,7 +294,6 @@ public sealed class SecureMessenger : ISecureMessenger
             throw new UnsupportedSuiteException($"The message uses cipher suite {suite.Name} but the recipient {recipient.Suite.Name}.");
         }
 
-        suite.EnsureImplemented();
         int headerLength = MessageFormat.HeaderLength(suite);
         byte[] header = sealedMessage[..headerLength].ToArray();
         ReadOnlyMemory<byte> ephemeralPublic = sealedMessage[MessageFormat.HeaderPrefixLength..headerLength];
@@ -305,7 +301,7 @@ public sealed class SecureMessenger : ISecureMessenger
         CryptoKey ephemeralKey;
         try
         {
-            ephemeralKey = await subtle.ImportKeyAsync(KeyFormat.Raw, ephemeralPublic, NamedAlgorithm.X25519, true, KeyUsages.None).ConfigureAwait(false);
+            ephemeralKey = await subtle.ImportKeyAsync(KeyFormat.Raw, ephemeralPublic, suite.AgreementKeyImport, true, KeyUsages.None).ConfigureAwait(false);
         }
         catch (WebCryptoException ex)
         {
@@ -342,7 +338,7 @@ public sealed class SecureMessenger : ISecureMessenger
         }
     }
 
-    /// <summary>X25519, then HKDF-SHA-256 to a non-extractable AES-256-GCM key and a 12-byte IV (section 6.2).</summary>
+    /// <summary>X25519 or ECDH, then HKDF-SHA-256 to a non-extractable AES-256-GCM key and a 12-byte IV (section 6.2).</summary>
     private async Task<(CryptoKey Key, byte[] Iv)> DeriveMessageKeyAsync(
         CipherSuite suite,
         CryptoKey privateKey,
@@ -351,7 +347,7 @@ public sealed class SecureMessenger : ISecureMessenger
         ReadOnlyMemory<byte> recipientAgreementPublic)
     {
         byte[] salt = MessageFormat.HkdfSalt(ephemeralPublic.Span, recipientAgreementPublic.Span);
-        byte[] shared = await subtle.DeriveBitsAsync(EcdhKeyDeriveParams.X25519(publicKey), privateKey, null).ConfigureAwait(false);
+        byte[] shared = await subtle.DeriveBitsAsync(suite.AgreementParams(publicKey), privateKey, suite.SharedSecretBits).ConfigureAwait(false);
         byte[]? okm = null;
         try
         {

@@ -1,9 +1,9 @@
 # BlazorCrypto.Messaging: design
 
-Status: **in progress**. Milestones 1 to 3 (section 12) are implemented in
-[`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging): suite 1 identities, fingerprints, safety numbers,
-sealing and opening messages with Padmé padding, attachments with the JSON converter, and key protection with a PIN
-and device key or a password. Suite 2 (P-256) is not implemented yet.
+Status: **in progress**. Milestones 1 to 4 (section 12) are implemented in
+[`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging): identities in both suites, fingerprints, safety
+numbers, sealing and opening messages with Padmé padding, attachments with the JSON converter, and key protection
+with a PIN and device key or a password. The release (milestone 5) is still to come.
 
 ## 1. Goal
 
@@ -297,7 +297,8 @@ are small, so the cost of padding is negligible for them. Images already vary wi
 
 For suite 1, a message is 35 bytes of header + 120 bytes of fixed inner fields + 6 bytes of body framing + 16 bytes
 of tag = **177 bytes** more than the serialized content, plus 4 bytes per attachment. A short text message is
-about 200 bytes before base64.
+about 200 bytes before base64. Suite 2's ephemeral key is 65 bytes, so its header is 68 bytes and the overhead is
+**210 bytes**; its signatures are 64 bytes too (IEEE P1363 `r || s`, as Web Crypto produces them).
 
 ## 7. Serialization and attachments
 
@@ -412,7 +413,7 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 1. **Core**: suite 1, identities, `PublicIdentity` encoding, fingerprints and safety numbers, the seal/open format, `JsonMessageSerializer<T>`, errors, unit and browser tests. **Done.** Padmé padding and `CipherSuite.IsSupportedAsync` for suite 1 came with it, since both were small.
 2. **Attachments**: `Attachment`, `AttachmentCollection` and the JSON converter, plus the 20 MB browser test. **Done.**
 3. **Key protection**: `IIdentityProtector`, both blob formats, the IndexedDB device key store and its JS module, the attempt limit, tests. **Done.** It added `CryptoKey.FromJSObject` / `ToJSObject` to BlazorCrypto, so a device key store, the library's or an app's own, can hand back keys it loads from IndexedDB.
-4. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites.
+4. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites. **Done.** Each suite's Web Crypto algorithms live on `CipherSuite`, so the rest of the code has no suite-specific branches. Every browser test runs once per suite, and a conformance test opens a sealed message with raw Web Crypto calls and the constants in section 6, so a change to the format or to a suite's algorithms fails even when sealing and opening still agree.
 5. **Polish and release**: Padmé padding, test vectors, a two-party chat demo in the sample app, README, and packing the new package in `release.yml` (it ships with BlazorCrypto's version).
 
 ## 13. Open questions

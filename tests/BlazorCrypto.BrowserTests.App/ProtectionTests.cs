@@ -5,7 +5,7 @@ using Microsoft.Extensions.Options;
 namespace BlazorCrypto.BrowserTests.App;
 
 /// <summary>Key protection tests (PIN + device key, password backup) against real Web Crypto and IndexedDB.</summary>
-internal sealed class ProtectionTests(ICrypto crypto)
+internal sealed class ProtectionTests(ICrypto crypto, CipherSuite suite)
 {
     private const string PinCode = "246810";
     private const string Password = "correct horse battery staple";
@@ -40,13 +40,13 @@ internal sealed class ProtectionTests(ICrypto crypto)
     private static IdentityProtector Protector(ICrypto crypto, IDeviceKeyStore store, IdentityProtectionOptions? options = null) =>
         new(crypto, store, Options.Create(options ?? FastOptions));
 
-    private Task<PrivateIdentity> NewIdentityAsync() => messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: true);
+    private Task<PrivateIdentity> NewIdentityAsync() => messenger.CreateIdentityAsync(suite, extractable: true);
 
     /// <summary>Checks that <paramref name="unlocked"/> holds the private keys of <paramref name="expected"/>.</summary>
     private async Task CheckWorksAsync(PrivateIdentity unlocked, PublicIdentity expected)
     {
         Check.Equal(expected, unlocked.PublicIdentity, "public identity");
-        using PrivateIdentity other = await messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: false);
+        using PrivateIdentity other = await messenger.CreateIdentityAsync(suite, extractable: false);
 
         // Agreement key: open a message sealed to the identity. Signing key: the other side verifies a reply.
         SealedMessage toIt = await messenger.SealAsync(new ChatMessage("to you"), MessagingJson.Default.ChatMessage, other, expected);
@@ -119,7 +119,7 @@ internal sealed class ProtectionTests(ICrypto crypto)
     private async Task Arguments()
     {
         using PrivateIdentity identity = await NewIdentityAsync();
-        using PrivateIdentity locked = await messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: false);
+        using PrivateIdentity locked = await messenger.CreateIdentityAsync(suite, extractable: false);
         await Check.ThrowsAsync<InvalidOperationException>(() => protector.ProtectWithPinAsync(locked, PinCode));
         await Check.ThrowsAsync<InvalidOperationException>(() => protector.CreateBackupAsync(locked, Password));
         await Check.ThrowsAsync<ArgumentException>(() => protector.ProtectWithPinAsync(identity, "12345"));
@@ -174,8 +174,8 @@ internal sealed class ProtectionTests(ICrypto crypto)
         using PrivateIdentity identity = await NewIdentityAsync();
         PinProtectedIdentity blob = await protector.ProtectWithPinAsync(identity, PinCode);
         byte[] data = blob.ToBytes();
-        const int deviceKeyOffset = 4 + 66;
-        const int saltOffset = deviceKeyOffset + 16 + 4;
+        int deviceKeyOffset = 4 + identity.PublicIdentity.ToBytes().Length;
+        int saltOffset = deviceKeyOffset + 16 + 4;
 
         for (int i = 0; i < data.Length; i++)
         {
@@ -186,7 +186,7 @@ internal sealed class ProtectionTests(ICrypto crypto)
             Check.True(
                 ex is MessageFormatException or UnsupportedSuiteException or MessageAuthenticationException or DeviceKeyNotFoundException,
                 $"byte {i}: unexpected {ex.GetType().Name}");
-            if (i is >= deviceKeyOffset and < deviceKeyOffset + 16)
+            if (i >= deviceKeyOffset && i < deviceKeyOffset + 16)
             {
                 Check.Equal(typeof(DeviceKeyNotFoundException), ex.GetType(), $"device key ID byte {i}");
             }
@@ -231,7 +231,10 @@ internal sealed class ProtectionTests(ICrypto crypto)
     {
         using PrivateIdentity identity = await NewIdentityAsync();
         byte[] data = (await protector.CreateBackupAsync(identity, Password)).ToBytes();
-        const int saltOffset = 4 + 66 + 1 + 4;
+        int saltOffset = 4 + identity.PublicIdentity.ToBytes().Length + 1 + 4;
+        int keysOffset = saltOffset + 16;
+        int firstLength = (data[keysOffset + 12] << 8) | data[keysOffset + 13];
+        int secondLengthOffset = keysOffset + 12 + 2 + firstLength + 12;
 
         for (int i = 0; i < data.Length; i++)
         {
@@ -242,7 +245,7 @@ internal sealed class ProtectionTests(ICrypto crypto)
             Check.True(
                 ex is MessageFormatException or UnsupportedSuiteException or IncorrectPasswordException,
                 $"byte {i}: unexpected {ex.GetType().Name}");
-            bool isLengthByte = (i - saltOffset - 16) % (12 + 2 + 64) is 12 or 13;
+            bool isLengthByte = i == keysOffset + 12 || i == keysOffset + 13 || i == secondLengthOffset || i == secondLengthOffset + 1;
             if (i >= saltOffset && !isLengthByte)
             {
                 Check.Equal(typeof(IncorrectPasswordException), ex.GetType(), $"salt or wrapped key byte {i}");
@@ -250,8 +253,7 @@ internal sealed class ProtectionTests(ICrypto crypto)
         }
 
         // Swapping the two wrapped keys fails too: each is bound to its role.
-        int keysOffset = saltOffset + 16;
-        int wrappedLength = (data.Length - keysOffset) / 2;
+        int wrappedLength = 12 + 2 + firstLength;
         byte[] swapped = [.. data[..keysOffset], .. data[(keysOffset + wrappedLength)..], .. data[keysOffset..(keysOffset + wrappedLength)]];
         await Check.ThrowsAsync<IncorrectPasswordException>(() => protector.RestoreBackupAsync(PasswordProtectedIdentity.FromBytes(swapped), Password));
     }

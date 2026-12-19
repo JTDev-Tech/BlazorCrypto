@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
 
   <!-- End-to-end encrypted messages between two parties, built on BlazorCrypto.
-       Design: docs/messaging-design.md. Milestones 1 to 3 (seal/open, attachments, key protection) are implemented. -->
+       Design: docs/messaging-design.md. Milestones 1 to 4 (seal/open, attachments, key protection, the P-256 suite) are implemented. -->
   <PropertyGroup>
     <RootNamespace>BlazorCrypto.Messaging</RootNamespace>
     <!-- Razor SDK: the IndexedDB device key store ships a JS module in wwwroot. -->
@@ -13,7 +13,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
 
-    <!-- Not released until milestone 4 (see the design doc); then remove this and pack it in release.yml. -->
+    <!-- Not released until milestone 5 (see the design doc); then remove this and pack it in release.yml. -->
     <IsPackable>false</IsPackable>
     <PackageId>BlazorCrypto.Messaging</PackageId>
     <Description>End-to-end encrypted messages between two parties for Blazor WebAssembly, built on BlazorCrypto and the browser Web Crypto API.</Description>

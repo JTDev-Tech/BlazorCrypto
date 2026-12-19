@@ -18,8 +18,11 @@ public sealed record PhotoChat(string Text, Attachment? Photo);
 internal sealed partial class MessagingJson : JsonSerializerContext;
 
 /// <summary>Seal/open tests for BlazorCrypto.Messaging against the browser's real Web Crypto implementation.</summary>
-internal sealed class MessagingTests(ICrypto crypto)
+internal sealed class MessagingTests(ICrypto crypto, CipherSuite suite)
 {
+    /// <summary>Header + fixed inner fields + body framing + tag: 177 bytes for suite 1, 210 for P-256.</summary>
+    private static int Overhead(CipherSuite suite) => MessageFormat.MinMessageLength(suite);
+
     private static readonly DateTimeOffset Now = new(2026, 12, 19, 10, 30, 15, 123, TimeSpan.Zero);
 
     private readonly SecureMessenger messenger = Create(crypto);
@@ -36,19 +39,20 @@ internal sealed class MessagingTests(ICrypto crypto)
 
     public IEnumerable<(string Name, Func<Task> Test)> All()
     {
-        yield return ("X25519Ed25519 is supported, P256 not yet", Support);
+        yield return ("the suite is supported in Chromium", Support);
         yield return ("CreateIdentityAsync: keys, fingerprint and extractability", CreateIdentity);
         yield return ("seal/open: text round trip with expected sender", RoundTrip);
         yield return ("seal/open: sender resolver and unknown senders", Resolver);
         yield return ("seal: every message has a new ID and ephemeral key", Fresh);
         yield return ("open: the wrong recipient cannot open", WrongRecipient);
+        yield return ("spec: a sealed message opens step by step with raw Web Crypto (design section 6)", SpecConformance);
         yield return ("open: every changed byte is rejected with the right error", Tampering);
         yield return ("open: every truncation is rejected", Truncation);
         yield return ("open: a message re-sealed to a third party fails verification", ReSealToThirdParty);
         yield return ("open: non-zero padding is rejected; the signature covers the header", Padding);
         yield return ("seal: Padmé padding gives the padded length and opens", Padme);
         yield return ("size cap applies when sealing and opening", SizeCap);
-        yield return ("suites: mismatches and unimplemented suites throw", Suites);
+        yield return ("suites: mixing suites throws", Suites);
         yield return ("custom serializer: attachments round trip (1 MB)", Attachments);
         yield return ("JSON: an Attachment property travels as raw bytes", JsonAttachment);
         yield return ("JSON: a 20 MiB message (the maximum) seals and opens; one byte more is refused", MaximumSize);
@@ -60,9 +64,9 @@ internal sealed class MessagingTests(ICrypto crypto)
 
     private async Task EnsureIdentitiesAsync()
     {
-        alice ??= await messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: false);
-        bob ??= await messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: false);
-        carol ??= await messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: false);
+        alice ??= await messenger.CreateIdentityAsync(suite, extractable: false);
+        bob ??= await messenger.CreateIdentityAsync(suite, extractable: false);
+        carol ??= await messenger.CreateIdentityAsync(suite, extractable: false);
     }
 
     private Task<SealedMessage> SealAsync(string text, PrivateIdentity from, PrivateIdentity to, SealOptions? options = null) =>
@@ -71,27 +75,95 @@ internal sealed class MessagingTests(ICrypto crypto)
     private Task<OpenedMessage<ChatMessage>> OpenAsync(ReadOnlyMemory<byte> data, PrivateIdentity recipient, PrivateIdentity expectedSender) =>
         messenger.OpenAsync(data, new JsonMessageSerializer<ChatMessage>(MessagingJson.Default.ChatMessage), recipient, expectedSender.PublicIdentity);
 
+    /// <summary>
+    /// Opens a sealed message using only raw Web Crypto calls and the constants written in the design doc, so a
+    /// change to the format or to a suite's algorithms fails here even if sealing and opening still agree.
+    /// </summary>
+    private async Task SpecConformance()
+    {
+        await EnsureIdentitiesAsync();
+        ISubtleCrypto subtle = crypto.Subtle;
+        bool p256 = suite == CipherSuite.P256;
+        int publicKeyLength = p256 ? 65 : 32;
+        IKeyDeriveAlgorithm Agreement(CryptoKey publicKey) => p256 ? new EcdhKeyDeriveParams(publicKey) : EcdhKeyDeriveParams.X25519(publicKey);
+        IKeyImportAlgorithm agreementImport = p256 ? EcKeyImportParams.Ecdh(NamedCurve.P256) : NamedAlgorithm.X25519;
+        IKeyImportAlgorithm signingImport = p256 ? EcKeyImportParams.Ecdsa(NamedCurve.P256) : NamedAlgorithm.Ed25519;
+        ISignAlgorithm signing = p256 ? new EcdsaParams(DigestAlgorithm.Sha256) : NamedAlgorithm.Ed25519;
+
+        SealedMessage sealedMessage = await SealAsync("spec check", Alice, Bob);
+        byte[] data = sealedMessage.Data.ToArray();
+
+        // 6.1: header = version || suite || flags || ephemeral public key.
+        int headerLength = 3 + publicKeyLength;
+        byte[] header = data[..headerLength];
+        Check.Equal((byte)0x01, header[0], "version");
+        Check.Equal(p256 ? (byte)0x02 : (byte)0x01, header[1], "suite");
+        Check.Equal((byte)0x00, header[2], "flags");
+        byte[] ephemeralPublic = header[3..];
+
+        // 6.2: shared secret, then HKDF-SHA-256 to a 32-byte key and a 12-byte IV.
+        byte[] recipientAgreement = Bob.PublicIdentity.AgreementKey.ToArray();
+        using CryptoKey ephemeral = await subtle.ImportKeyAsync(KeyFormat.Raw, ephemeralPublic, agreementImport, true, KeyUsages.None);
+        byte[] shared = await subtle.DeriveBitsAsync(Agreement(ephemeral), Bob.AgreementKey, 256);
+        using CryptoKey ikm = await subtle.ImportKeyAsync(KeyFormat.Raw, shared, NamedAlgorithm.Hkdf, false, KeyUsages.DeriveBits);
+        byte[] info = [.. "BlazorCrypto.Messaging/v1/seal"u8, header[1]];
+        byte[] okm = await subtle.DeriveBitsAsync(new HkdfParams(DigestAlgorithm.Sha256, (byte[])[.. ephemeralPublic, .. recipientAgreement], info), ikm, 44 * 8);
+        using CryptoKey aes = await subtle.ImportKeyAsync(KeyFormat.Raw, okm.AsMemory(0, 32), NamedAlgorithm.AesGcm, false, KeyUsages.Decrypt);
+        byte[] inner = await subtle.DecryptAsync(new AesGcmParams(okm.AsMemory(32, 12)) { AdditionalData = header }, aes, data.AsMemory(headerLength));
+
+        // 6.3: inner = message id || sent at || sender fingerprint || signature || body.
+        byte[] messageId = inner[..16];
+        byte[] sentAt = inner[16..24];
+        byte[] senderFingerprint = inner[24..56];
+        byte[] signature = inner[56..120];
+        int contentLength = (inner[120] << 24) | (inner[121] << 16) | (inner[122] << 8) | inner[123];
+        int bodyLength = 4 + contentLength + 2;
+        byte[] body = inner[120..(120 + bodyLength)];
+        Check.Equal(inner.Length, 120 + bodyLength, "inner length without padding");
+        Check.Equal(0, (inner[^2] << 8) | inner[^1], "attachment count");
+        Check.True(senderFingerprint.AsSpan().SequenceEqual(Alice.PublicIdentity.Fingerprint.Span), "sender fingerprint");
+        Check.Equal(sealedMessage.MessageId, new Guid(messageId, bigEndian: true), "message ID");
+        string json = Encoding.UTF8.GetString(body, 4, contentLength);
+        Check.True(json.Contains("spec check", StringComparison.Ordinal), $"content: {json}");
+
+        // Fingerprint = SHA-256("BlazorCrypto.Messaging/v1/fingerprint" || public identity bytes).
+        byte[] expectedFingerprint = SHA256.HashData([.. "BlazorCrypto.Messaging/v1/fingerprint"u8, .. Alice.PublicIdentity.ToBytes()]);
+        Check.True(expectedFingerprint.AsSpan().SequenceEqual(senderFingerprint), "fingerprint formula");
+
+        // 6.4: the signature covers the label, header, both fingerprints, message id, sent at and SHA-256(body).
+        byte[] signed =
+        [
+            .. "BlazorCrypto.Messaging/v1/sign"u8, .. header, .. Bob.PublicIdentity.Fingerprint.Span, .. senderFingerprint,
+            .. messageId, .. sentAt, .. SHA256.HashData(body),
+        ];
+        using CryptoKey verifyKey = await subtle.ImportKeyAsync(KeyFormat.Raw, Alice.PublicIdentity.SigningKey, signingImport, true, KeyUsages.Verify);
+        Check.True(await subtle.VerifyAsync(signing, verifyKey, signature, signed), "signature over the spec's signed data");
+    }
+
     private async Task Support()
     {
-        Check.True(await CipherSuite.X25519Ed25519.IsSupportedAsync(crypto.Subtle), "X25519Ed25519 should be supported in Chromium.");
-        Check.True(!await CipherSuite.P256.IsSupportedAsync(crypto.Subtle), "P256 is not implemented yet.");
+        Check.True(await suite.IsSupportedAsync(crypto.Subtle), $"{suite} should be supported in Chromium.");
     }
 
     private async Task CreateIdentity()
     {
-        using PrivateIdentity identity = await messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: true);
+        using PrivateIdentity identity = await messenger.CreateIdentityAsync(suite, extractable: true);
         PublicIdentity pub = identity.PublicIdentity;
-        Check.Equal(CipherSuite.X25519Ed25519, identity.Suite);
+        Check.Equal(suite, identity.Suite);
         Check.True(identity.Extractable, "Extractable");
-        Check.Equal(32, pub.SigningKey.Length, "signing key length");
-        Check.Equal(32, pub.AgreementKey.Length, "agreement key length");
+        Check.Equal(suite.SigningKeyLength, pub.SigningKey.Length, "signing key length");
+        Check.Equal(suite.AgreementKeyLength, pub.AgreementKey.Length, "agreement key length");
+        if (suite == CipherSuite.P256)
+        {
+            Check.True(pub.SigningKey.Span[0] == 0x04 && pub.AgreementKey.Span[0] == 0x04, "P-256 keys are uncompressed points.");
+        }
         Check.Equal(pub, PublicIdentity.Parse(pub.ToString()));
 
         // The managed SHA-256 used for fingerprints in WebAssembly matches the browser's.
         byte[] expected = await crypto.Subtle.DigestAsync(DigestAlgorithm.Sha256, (byte[])[.. MessageFormat.FingerprintLabel, .. pub.ToBytes()]);
         Check.Bytes(expected, pub.Fingerprint, "fingerprint");
 
-        using PrivateIdentity other = await messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: false);
+        using PrivateIdentity other = await messenger.CreateIdentityAsync(suite, extractable: false);
         Check.True(!other.Extractable, "not Extractable");
         Check.True(pub != other.PublicIdentity && !pub.Equals(other.PublicIdentity), "Two new identities should differ.");
         Check.Equal(SafetyNumber.Compute(pub, other.PublicIdentity), SafetyNumber.Compute(other.PublicIdentity, pub));
@@ -102,8 +174,8 @@ internal sealed class MessagingTests(ICrypto crypto)
         await EnsureIdentitiesAsync();
         SealedMessage sealedMessage = await SealAsync("Hello, Bob! ✉", Alice, Bob);
         int contentLength = Encoding.UTF8.GetByteCount("{\"Text\":\"Hello, Bob! \\u2709\"}");
-        Check.Equal(contentLength + 177, sealedMessage.Data.Length, "sealed length (content + 177)");
-        Check.Equal(CipherSuite.X25519Ed25519, sealedMessage.Suite);
+        Check.Equal(contentLength + Overhead(suite), sealedMessage.Data.Length, "sealed length (content + overhead)");
+        Check.Equal(suite, sealedMessage.Suite);
         Check.Bytes(sealedMessage.Data, Convert.FromBase64String(ToBase64(sealedMessage.ToBase64Url())), "base64url");
 
         OpenedMessage<ChatMessage> opened = await OpenAsync(sealedMessage.Data, Bob, Alice);
@@ -141,8 +213,9 @@ internal sealed class MessagingTests(ICrypto crypto)
         SealedMessage first = await SealAsync("same", Alice, Bob);
         SealedMessage second = await SealAsync("same", Alice, Bob);
         Check.True(first.MessageId != second.MessageId, "Message IDs should differ.");
-        Check.True(!first.Data.Span[3..35].SequenceEqual(second.Data.Span[3..35]), "Ephemeral keys should differ.");
-        Check.True(!first.Data.Span[35..].SequenceEqual(second.Data.Span[35..]), "Ciphertexts should differ.");
+        int header = MessageFormat.HeaderLength(suite);
+        Check.True(!first.Data.Span[3..header].SequenceEqual(second.Data.Span[3..header]), "Ephemeral keys should differ.");
+        Check.True(!first.Data.Span[header..].SequenceEqual(second.Data.Span[header..]), "Ciphertexts should differ.");
     }
 
     private async Task WrongRecipient()
@@ -165,19 +238,28 @@ internal sealed class MessagingTests(ICrypto crypto)
             Type expected = i switch
             {
                 0 => typeof(MessageFormatException),          // version
-                1 => typeof(UnsupportedSuiteException),       // suite 0x01 -> 0x00
+                1 => typeof(UnsupportedSuiteException),       // suite 0x01 -> 0x00, 0x02 -> 0x03
                 2 => typeof(MessageFormatException),          // flags
                 _ => typeof(MessageAuthenticationException),  // ephemeral key, ciphertext, tag
             };
-            Check.Equal(expected, ex.GetType(), $"exception for byte {i}");
+
+            // A changed P-256 ephemeral key is usually not a point on the curve, which is caught when importing it.
+            bool invalidPoint = suite == CipherSuite.P256 && i < MessageFormat.HeaderLength(suite) && ex is MessageFormatException;
+            Check.True(ex.GetType() == expected || invalidPoint, $"exception for byte {i}: expected {expected.Name} but was {ex.GetType().Name}");
         }
 
-        // Suite 0x02 is known but does not match the recipient. A P-256 message is longer, so a relabelled
-        // suite 1 message is first too short for it; padded to length, it fails on the suite.
+        // The other suite's ID is known but does not match the recipient. If its messages are longer, the
+        // relabelled message is first too short for it; padded to length, it fails on the suite.
+        CipherSuite other = suite == CipherSuite.X25519Ed25519 ? CipherSuite.P256 : CipherSuite.X25519Ed25519;
         byte[] otherSuite = (byte[])data.Clone();
-        otherSuite[1] = 0x02;
-        await Check.ThrowsAsync<MessageFormatException>(() => OpenAsync(otherSuite, Bob, Alice));
-        await Check.ThrowsAsync<UnsupportedSuiteException>(() => OpenAsync((byte[])[.. otherSuite, .. new byte[64]], Bob, Alice));
+        otherSuite[1] = other.Id;
+        if (otherSuite.Length < MessageFormat.MinMessageLength(other))
+        {
+            await Check.ThrowsAsync<MessageFormatException>(() => OpenAsync(otherSuite, Bob, Alice));
+            otherSuite = [.. otherSuite, .. new byte[MessageFormat.MinMessageLength(other)]];
+        }
+
+        await Check.ThrowsAsync<UnsupportedSuiteException>(() => OpenAsync(otherSuite, Bob, Alice));
     }
 
     private async Task Truncation()
@@ -187,7 +269,7 @@ internal sealed class MessagingTests(ICrypto crypto)
         for (int length = 0; length < data.Length; length++)
         {
             Exception ex = await Check.ThrowsAsync<SecureMessagingException>(() => OpenAsync(data.AsMemory(0, length), Bob, Alice));
-            Type expected = length < 177 ? typeof(MessageFormatException) : typeof(MessageAuthenticationException);
+            Type expected = length < Overhead(suite) ? typeof(MessageFormatException) : typeof(MessageAuthenticationException);
             Check.Equal(expected, ex.GetType(), $"exception for length {length}");
         }
 
@@ -233,18 +315,20 @@ internal sealed class MessagingTests(ICrypto crypto)
         string text = new('x', 1000);
         SealedMessage sealedMessage = await SealAsync(text, Alice, Bob, new SealOptions { Padding = MessagePadding.Padme });
         int contentLength = Encoding.UTF8.GetByteCount($"{{\"Text\":\"{text}\"}}");
-        long innerLength = MessageFormat.PadmeLength(120 + 6 + contentLength);
-        Check.True(innerLength > 120 + 6 + contentLength, "This length should get padding.");
-        Check.Equal(35 + innerLength + 16, (long)sealedMessage.Data.Length, "padded sealed length");
+        int unpadded = MessageFormat.InnerFixedLength(suite) + 6 + contentLength;
+        long innerLength = MessageFormat.PadmeLength(unpadded);
+        Check.True(innerLength > unpadded, "This length should get padding.");
+        Check.Equal(MessageFormat.HeaderLength(suite) + innerLength + 16, (long)sealedMessage.Data.Length, "padded sealed length");
         Check.Equal(text, (await OpenAsync(sealedMessage.Data, Bob, Alice)).Message.Text);
     }
 
     private async Task SizeCap()
     {
         await EnsureIdentitiesAsync();
-        SecureMessenger small = Create(crypto, maxMessageSize: 300);
+        int max = Overhead(suite) + 123;
+        SecureMessenger small = Create(crypto, maxMessageSize: max);
         SealedMessage fits = await small.SealAsync(new ChatMessage(new string('a', 100)), MessagingJson.Default.ChatMessage, Alice, Bob.PublicIdentity);
-        Check.True(fits.Data.Length <= 300, "The message should fit.");
+        Check.True(fits.Data.Length <= max, "The message should fit.");
         await Check.ThrowsAsync<MessageFormatException>(() =>
             small.SealAsync(new ChatMessage(new string('a', 200)), MessagingJson.Default.ChatMessage, Alice, Bob.PublicIdentity));
 
@@ -256,10 +340,30 @@ internal sealed class MessagingTests(ICrypto crypto)
     private async Task Suites()
     {
         await EnsureIdentitiesAsync();
-        PublicIdentity p256 = PublicIdentity.FromBytes([0x01, 0x02, 0x04, .. new byte[64], 0x04, .. new byte[64]]);
+        CipherSuite otherSuite = suite == CipherSuite.X25519Ed25519 ? CipherSuite.P256 : CipherSuite.X25519Ed25519;
+        using PrivateIdentity other = await messenger.CreateIdentityAsync(otherSuite, extractable: false);
+
+        // Sealing needs both identities in one suite; opening needs the message in the recipient's suite.
         await Check.ThrowsAsync<UnsupportedSuiteException>(() =>
-            messenger.SealAsync(new ChatMessage("x"), MessagingJson.Default.ChatMessage, Alice, p256));
-        await Check.ThrowsAsync<UnsupportedSuiteException>(() => messenger.CreateIdentityAsync(CipherSuite.P256, extractable: false));
+            messenger.SealAsync(new ChatMessage("x"), MessagingJson.Default.ChatMessage, Alice, other.PublicIdentity));
+        await Check.ThrowsAsync<UnsupportedSuiteException>(() =>
+            messenger.SealAsync(new ChatMessage("x"), MessagingJson.Default.ChatMessage, other, Bob.PublicIdentity));
+        SealedMessage sealedMessage = await SealAsync("x", Alice, Bob);
+        await Check.ThrowsAsync<UnsupportedSuiteException>(() => OpenAsync(sealedMessage.Data, other, Alice));
+        Check.True(SafetyNumberThrows(other.PublicIdentity, Alice.PublicIdentity), "Safety numbers need one suite.");
+
+        static bool SafetyNumberThrows(PublicIdentity a, PublicIdentity b)
+        {
+            try
+            {
+                SafetyNumber.Compute(a, b);
+                return false;
+            }
+            catch (UnsupportedSuiteException)
+            {
+                return true;
+            }
+        }
     }
 
     private async Task Attachments()
@@ -270,7 +374,7 @@ internal sealed class MessagingTests(ICrypto crypto)
         var message = new Photo("cat.jpg", photo);
 
         SealedMessage sealedMessage = await messenger.SealAsync(message, new PhotoSerializer(), Alice, Bob.PublicIdentity);
-        Check.Equal(177 + Encoding.UTF8.GetByteCount("cat.jpg") + 4 + photo.Length, sealedMessage.Data.Length, "sealed length");
+        Check.Equal(Overhead(suite) + Encoding.UTF8.GetByteCount("cat.jpg") + 4 + photo.Length, sealedMessage.Data.Length, "sealed length");
 
         OpenedMessage<Photo> opened = await messenger.OpenAsync(sealedMessage.Data, new PhotoSerializer(), Bob, Alice.PublicIdentity);
         Check.Equal("cat.jpg", opened.Message.Name);
@@ -286,7 +390,7 @@ internal sealed class MessagingTests(ICrypto crypto)
 
         SealedMessage sealedMessage = await messenger.SealAsync(message, MessagingJson.Default.PhotoChat, Alice, Bob.PublicIdentity);
         int contentLength = ContentLength(message);
-        Check.Equal(177 + contentLength + 4 + photo.Length, sealedMessage.Data.Length, "sealed length (no base64)");
+        Check.Equal(Overhead(suite) + contentLength + 4 + photo.Length, sealedMessage.Data.Length, "sealed length (no base64)");
 
         OpenedMessage<PhotoChat> opened = await messenger.OpenAsync(sealedMessage.Data, MessagingJson.Default.PhotoChat, Bob, new Contacts(Alice.PublicIdentity));
         Check.Equal("look", opened.Message.Text);
@@ -303,7 +407,7 @@ internal sealed class MessagingTests(ICrypto crypto)
         await EnsureIdentitiesAsync();
         const int max = SecureMessagingOptions.DefaultMaxMessageSize;
         int contentLength = ContentLength(new PhotoChat("big", new Attachment(Array.Empty<byte>(), "image/jpeg", "big.jpg")));
-        byte[] photo = new byte[max - 177 - contentLength - 4];
+        byte[] photo = new byte[max - Overhead(suite) - contentLength - 4];
         RandomNumberGenerator.Fill(photo);
         byte[] photoHash = SHA256.HashData(photo);
 
@@ -331,7 +435,7 @@ internal sealed class MessagingTests(ICrypto crypto)
     private async Task Disposed()
     {
         await EnsureIdentitiesAsync();
-        PrivateIdentity temporary = await messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: false);
+        PrivateIdentity temporary = await messenger.CreateIdentityAsync(suite, extractable: false);
         SealedMessage sealedMessage = await SealAsync("before dispose", Alice, temporary);
         temporary.Dispose();
         temporary.Dispose();

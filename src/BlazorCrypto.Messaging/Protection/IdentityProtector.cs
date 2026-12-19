@@ -77,7 +77,6 @@ public sealed class IdentityProtector : IIdentityProtector
     {
         ArgumentNullException.ThrowIfNull(protectedIdentity);
         ArgumentException.ThrowIfNullOrEmpty(pin);
-        protectedIdentity.PublicIdentity.Suite.EnsureImplemented();
 
         Guid id = protectedIdentity.DeviceKeyId;
         byte[] inner;
@@ -143,7 +142,6 @@ public sealed class IdentityProtector : IIdentityProtector
     {
         ArgumentNullException.ThrowIfNull(backup);
         ArgumentException.ThrowIfNullOrEmpty(password);
-        backup.PublicIdentity.Suite.EnsureImplemented();
 
         using CryptoKey passwordKey = await ImportSecretAsync(password).ConfigureAwait(false);
         using CryptoKey kek = await DeriveKekAsync(passwordKey, backup.Salt, backup.Iterations).ConfigureAwait(false);
@@ -198,7 +196,6 @@ public sealed class IdentityProtector : IIdentityProtector
                 "The identity's keys are not extractable, so they can't be wrapped. Create, unlock or restore it with extractable: true.");
         }
 
-        identity.Suite.EnsureImplemented();
     }
 
     private byte[] Random(int length)
@@ -248,10 +245,10 @@ public sealed class IdentityProtector : IIdentityProtector
     private async Task<PrivateIdentity> UnwrapIdentityAsync(
         PublicIdentity identity, CryptoKey kek, byte[] header, WrappedKey signing, WrappedKey agreement, bool extractable)
     {
-        CryptoKey signingKey = await UnwrapAsync(signing, kek, header, ProtectionFormat.SigningRole.ToArray(), NamedAlgorithm.Ed25519, extractable, KeyUsages.Sign).ConfigureAwait(false);
+        CryptoKey signingKey = await UnwrapAsync(signing, kek, header, ProtectionFormat.SigningRole.ToArray(), identity.Suite.SigningKeyImport, extractable, KeyUsages.Sign).ConfigureAwait(false);
         try
         {
-            CryptoKey agreementKey = await UnwrapAsync(agreement, kek, header, ProtectionFormat.AgreementRole.ToArray(), NamedAlgorithm.X25519, extractable, KeyUsages.DeriveBits).ConfigureAwait(false);
+            CryptoKey agreementKey = await UnwrapAsync(agreement, kek, header, ProtectionFormat.AgreementRole.ToArray(), identity.Suite.AgreementKeyImport, extractable, KeyUsages.DeriveBits).ConfigureAwait(false);
             return new PrivateIdentity(identity, signingKey, agreementKey, extractable);
         }
         catch
@@ -261,7 +258,7 @@ public sealed class IdentityProtector : IIdentityProtector
         }
     }
 
-    private Task<CryptoKey> UnwrapAsync(WrappedKey wrapped, CryptoKey kek, byte[] header, byte[] role, NamedAlgorithm algorithm, bool extractable, KeyUsages usages) =>
+    private Task<CryptoKey> UnwrapAsync(WrappedKey wrapped, CryptoKey kek, byte[] header, byte[] role, IKeyImportAlgorithm algorithm, bool extractable, KeyUsages usages) =>
         subtle.UnwrapKeyAsync(
             KeyFormat.Pkcs8,
             wrapped.Data,
