@@ -6,7 +6,7 @@ The browser's [Web Crypto API](https://www.w3.org/TR/WebCryptoAPI/) for **Blazor
 - RSA-OAEP, RSA-PSS, RSASSA-PKCS1-v1_5, ECDSA, ECDH, **Ed25519**, **X25519**, AES-GCM/CBC/CTR/KW, HMAC, HKDF, PBKDF2 and SHA-1/256/384/512.
 - Built on `[JSImport]` (`System.Runtime.InteropServices.JavaScript`): no JSON round-trips through `IJSRuntime`, and keys stay inside the browser as `CryptoKey` handles.
 - One strongly typed class per Web Crypto parameter dictionary (`AesGcmParams`, `RsaHashedKeyGenParams`, `Pbkdf2Params`, …).
-- Trimming and AOT compatible. Targets .NET 10.
+- Trimming and AOT compatible. Targets .NET 10 and .NET 11.
 
 A companion package, **[BlazorCrypto.Messaging](src/BlazorCrypto.Messaging/README.md)**, builds end-to-end encrypted messaging between two parties on top of it: your own C# objects, from a line of text to a full-size photo, sealed to the recipient and signed by the sender, with identities kept behind a PIN on the device and a password backup for other devices.
 
@@ -180,6 +180,8 @@ This library works in Blazor WebAssembly only. It does not work in Blazor Server
 | `tests/BlazorCrypto.BrowserTests` | Publishes that app, serves it and runs it in headless Chromium with Playwright. |
 
 ## Building and testing
+
+The libraries target .NET 10 and .NET 11, so building needs the .NET 11 SDK (see `global.json`). Running the tests for both frameworks also needs the .NET 10 runtime; each test project runs once per framework.
 
 ```bash
 dotnet build

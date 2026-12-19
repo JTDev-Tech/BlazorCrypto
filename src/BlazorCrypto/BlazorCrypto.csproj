@@ -2,6 +2,9 @@
 
   <PropertyGroup>
     <RootNamespace>BlazorCrypto</RootNamespace>
+    <!-- Multi-targets; clearing TargetFramework (set in Directory.Build.props) makes this a multi-target build. -->
+    <TargetFrameworks>$(SupportedTargetFrameworks)</TargetFrameworks>
+    <TargetFramework></TargetFramework>
     <!-- Required by the [JSImport] source generator. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsTrimmable>true</IsTrimmable>
@@ -15,7 +18,7 @@
     <!-- NuGet package -->
     <PackageId>BlazorCrypto</PackageId>
     <Version>0.1.0</Version>
-    <Description>A close-to-1:1 wrapper of the browser Web Crypto API (crypto.getRandomValues, crypto.randomUUID and crypto.subtle) for Blazor WebAssembly, built on [JSImport] interop.</Description>
+    <Description>A close-to-1:1 wrapper of the browser Web Crypto API (crypto.getRandomValues, crypto.randomUUID and crypto.subtle) for Blazor WebAssembly on .NET 10 and .NET 11, built on [JSImport] interop.</Description>
     <PackageTags>blazor;webassembly;wasm;webcrypto;subtlecrypto;crypto;cryptography</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -29,7 +32,8 @@
     <SupportedPlatform Include="browser" />
   </ItemGroup>
 
-  <ItemGroup>
+  <!-- On .NET 11, Microsoft.Extensions.DependencyInjection.Abstractions is part of the base framework (Microsoft.NETCore.App), so only .NET 10 needs the package. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
   </ItemGroup>
 
