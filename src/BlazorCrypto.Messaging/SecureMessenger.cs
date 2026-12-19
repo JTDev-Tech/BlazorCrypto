@@ -38,15 +38,18 @@ public sealed class SecureMessenger : ISecureMessenger
 
     /// <summary>
     /// Test hook for the fixed test vectors (design section 11): when set, it supplies the ephemeral key pair instead
-    /// of a freshly generated one. Never set it outside tests: reusing an ephemeral key reuses the message key and IV.
+    /// of a freshly generated one. Never set it outside tests: reusing an ephemeral key reuses the key-wrapping keys.
     /// </summary>
     internal Func<CipherSuite, Task<CryptoKeyPair>>? EphemeralKeySource { get; set; }
 
-    /// <summary>Test hook for the fixed test vectors: when set, it fills the message ID instead of random bytes.</summary>
-    internal SpanAction? MessageIdSource { get; set; }
+    /// <summary>
+    /// Test hook for the fixed test vectors: when set, it fills the random values of a message instead of
+    /// <c>crypto.getRandomValues</c>. The purpose is <c>"content-key"</c>, <c>"content-iv"</c> or <c>"message-id"</c>.
+    /// </summary>
+    internal RandomFill? RandomSource { get; set; }
 
-    /// <summary>Fills a span, for <see cref="MessageIdSource"/>.</summary>
-    internal delegate void SpanAction(Span<byte> destination);
+    /// <summary>Fills <paramref name="destination"/> with the value for <paramref name="purpose"/>, for <see cref="RandomSource"/>.</summary>
+    internal delegate void RandomFill(string purpose, Span<byte> destination);
 
     /// <inheritdoc/>
     public async Task<PrivateIdentity> CreateIdentityAsync(CipherSuite suite, bool extractable)
@@ -81,16 +84,19 @@ public sealed class SecureMessenger : ISecureMessenger
     }
 
     /// <inheritdoc/>
-    public async Task<SealedMessage> SealAsync<T>(T message, IMessageSerializer<T> serializer, PrivateIdentity sender, PublicIdentity recipient, SealOptions? options = null)
+    public Task<SealedMessage> SealAsync<T>(T message, IMessageSerializer<T> serializer, PrivateIdentity sender, PublicIdentity recipient, SealOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(recipient);
+        return SealAsync(message, serializer, sender, [recipient], options);
+    }
+
+    /// <inheritdoc/>
+    public async Task<SealedMessage> SealAsync<T>(T message, IMessageSerializer<T> serializer, PrivateIdentity sender, IReadOnlyList<PublicIdentity> recipients, SealOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(sender);
-        ArgumentNullException.ThrowIfNull(recipient);
         CipherSuite suite = sender.Suite;
-        if (!suite.Equals(recipient.Suite))
-        {
-            throw new UnsupportedSuiteException($"The sender uses cipher suite {suite.Name} and the recipient {recipient.Suite.Name}.");
-        }
+        List<PublicIdentity> to = ResolveRecipients(sender, recipients, options?.IncludeSender ?? false);
 
         MessagePadding padding = options?.Padding ?? MessagePadding.None;
         if (padding is not (MessagePadding.None or MessagePadding.Padme))
@@ -99,14 +105,15 @@ public sealed class SecureMessenger : ISecureMessenger
         }
 
         // Content can be at most the cap minus the fixed overhead; the writer stops the serializer at that point.
-        var content = new LimitedBufferWriter(Math.Max(0, this.options.MaxMessageSize - MessageFormat.MinMessageLength(suite)));
+        var content = new LimitedBufferWriter(Math.Max(0, this.options.MaxMessageSize - MessageFormat.MinMessageLength(suite, to.Count)));
         byte[]? inner = null;
+        byte[] contentKey = new byte[MessageFormat.KeyLength];
         try
         {
             var attachments = new AttachmentCollection();
             serializer.Serialize(message, content, attachments);
 
-            int fixedLength = MessageFormat.InnerFixedLength(suite);
+            int fixedLength = MessageFormat.InnerFixedLength(suite, to.Count);
             long bodyLength = MessageFormat.BodyLength(content.WrittenCount, attachments);
             long innerLength = fixedLength + bodyLength;
             if (padding == MessagePadding.Padme)
@@ -114,7 +121,7 @@ public sealed class SecureMessenger : ISecureMessenger
                 innerLength = MessageFormat.PadmeLength(innerLength);
             }
 
-            long totalLength = MessageFormat.HeaderLength(suite) + innerLength + MessageFormat.TagLength;
+            long totalLength = MessageFormat.EnvelopeLength(suite, to.Count) + innerLength + MessageFormat.TagLength;
             if (totalLength > this.options.MaxMessageSize)
             {
                 throw new MessageFormatException($"The sealed message would be {totalLength} bytes, more than the maximum of {this.options.MaxMessageSize}.");
@@ -123,29 +130,25 @@ public sealed class SecureMessenger : ISecureMessenger
             inner = new byte[innerLength];
             MessageFormat.WriteBody(inner.AsSpan(fixedLength, (int)bodyLength), content.WrittenSpan, attachments);
 
-            using Envelope envelope = await CreateEnvelopeAsync(recipient).ConfigureAwait(false);
-
-            // The module is loaded by now (CreateEnvelopeAsync called crypto.subtle), so the synchronous call works.
-            Span<byte> messageId = stackalloc byte[MessageFormat.MessageIdLength];
-            if (MessageIdSource is { } messageIdSource)
-            {
-                messageIdSource(messageId);
-            }
-            else
-            {
-                crypto.GetRandomValues(messageId);
-            }
+            // The content key is random and wrapped for each recipient (section 6.2).
+            byte[] contentIv = new byte[MessageFormat.IvLength];
+            byte[] messageId = new byte[MessageFormat.MessageIdLength];
+            await EnsureRandomReadyAsync().ConfigureAwait(false);
+            Fill("content-key", contentKey);
+            Fill("content-iv", contentIv);
+            Fill("message-id", messageId);
+            byte[] envelope = await CreateEnvelopeAsync(suite, to, contentKey, contentIv).ConfigureAwait(false);
 
             long sentAt = this.options.TimeProvider.GetUtcNow().ToUnixTimeMilliseconds();
-            MessageFormat.WriteInnerFields(inner, messageId, sentAt, sender.PublicIdentity.Fingerprint.Span);
-            var id = new Guid(messageId, bigEndian: true);
+            byte[] recipientFingerprints = [.. to.SelectMany(r => r.Fingerprint.ToArray())];
+            MessageFormat.WriteInnerFields(inner, suite, messageId, sentAt, sender.PublicIdentity.Fingerprint.Span, recipientFingerprints);
 
             byte[] bodyHash = await subtle.DigestAsync(DigestAlgorithm.Sha256, inner.AsMemory(fixedLength, (int)bodyLength)).ConfigureAwait(false);
             byte[] signedData = MessageFormat.BuildSignedData(
-                envelope.Header,
-                recipient.Fingerprint.Span,
+                envelope,
+                recipientFingerprints,
                 sender.PublicIdentity.Fingerprint.Span,
-                inner.AsSpan(MessageFormat.MessageIdOffset, MessageFormat.MessageIdLength),
+                messageId,
                 sentAt,
                 bodyHash);
             byte[] signature = await subtle.SignAsync(suite.SignAlgorithm, sender.SigningKey, signedData).ConfigureAwait(false);
@@ -155,12 +158,15 @@ public sealed class SecureMessenger : ISecureMessenger
             }
 
             signature.CopyTo(inner, MessageFormat.SignatureOffset);
-            byte[] data = await EncryptAsync(envelope, inner).ConfigureAwait(false);
-            return new SealedMessage(data, id, suite);
+            using CryptoKey key = await ImportContentKeyAsync(contentKey).ConfigureAwait(false);
+            var parameters = new AesGcmParams(contentIv) { AdditionalData = envelope };
+            byte[] ciphertext = await subtle.EncryptAsync(parameters, key, inner).ConfigureAwait(false);
+            return new SealedMessage((byte[])[.. envelope, .. ciphertext], new Guid(messageId, bigEndian: true), suite);
         }
         finally
         {
             content.Clear();
+            CryptographicOperations.ZeroMemory(contentKey);
             if (inner is not null)
             {
                 CryptographicOperations.ZeroMemory(inner);
@@ -171,6 +177,72 @@ public sealed class SecureMessenger : ISecureMessenger
     /// <inheritdoc/>
     public Task<SealedMessage> SealAsync<T>(T message, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity sender, PublicIdentity recipient, SealOptions? options = null) =>
         SealAsync(message, new JsonMessageSerializer<T>(jsonTypeInfo), sender, recipient, options);
+
+    /// <inheritdoc/>
+    public Task<SealedMessage> SealAsync<T>(T message, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity sender, IReadOnlyList<PublicIdentity> recipients, SealOptions? options = null) =>
+        SealAsync(message, new JsonMessageSerializer<T>(jsonTypeInfo), sender, recipients, options);
+
+    /// <summary>Checks the recipients and adds the sender when asked to.</summary>
+    private static List<PublicIdentity> ResolveRecipients(PrivateIdentity sender, IReadOnlyList<PublicIdentity> recipients, bool includeSender)
+    {
+        ArgumentNullException.ThrowIfNull(recipients);
+        var to = new List<PublicIdentity>(recipients.Count + 1);
+        foreach (PublicIdentity recipient in recipients)
+        {
+            if (recipient is null)
+            {
+                throw new ArgumentException("The recipients must not contain null.", nameof(recipients));
+            }
+
+            if (!recipient.Suite.Equals(sender.Suite))
+            {
+                throw new UnsupportedSuiteException($"The sender uses cipher suite {sender.Suite.Name} and a recipient {recipient.Suite.Name}.");
+            }
+
+            if (to.Contains(recipient))
+            {
+                throw new ArgumentException("A recipient is listed twice.", nameof(recipients));
+            }
+
+            to.Add(recipient);
+        }
+
+        if (includeSender && !to.Contains(sender.PublicIdentity))
+        {
+            to.Add(sender.PublicIdentity);
+        }
+
+        if (to.Count is 0 or > MessageFormat.MaxRecipients)
+        {
+            throw new ArgumentException($"A message has 1 to {MessageFormat.MaxRecipients} recipients, not {to.Count}.", nameof(recipients));
+        }
+
+        return to;
+    }
+
+    private async Task EnsureRandomReadyAsync()
+    {
+        // GetRandomValues is synchronous and needs the JS module; any crypto.subtle call loads it.
+        if (RandomSource is null && !Crypto.IsInitialized)
+        {
+            await Crypto.InitializeAsync().ConfigureAwait(false);
+        }
+    }
+
+    private void Fill(string purpose, Span<byte> destination)
+    {
+        if (RandomSource is { } source)
+        {
+            source(purpose, destination);
+        }
+        else
+        {
+            crypto.GetRandomValues(destination);
+        }
+    }
+
+    private Task<CryptoKey> ImportContentKeyAsync(ReadOnlyMemory<byte> contentKey) =>
+        subtle.ImportKeyAsync(KeyFormat.Raw, contentKey, NamedAlgorithm.AesGcm, false, KeyUsages.Encrypt | KeyUsages.Decrypt);
 
     /// <inheritdoc/>
     public Task<OpenedMessage<T>> OpenAsync<T>(ReadOnlyMemory<byte> sealedMessage, IMessageSerializer<T> serializer, PrivateIdentity recipient, ISenderResolver senders)
@@ -207,12 +279,19 @@ public sealed class SecureMessenger : ISecureMessenger
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(recipient);
 
-        (byte[] header, byte[] inner) = await DecryptAsync(sealedMessage, recipient).ConfigureAwait(false);
+        (byte[] envelope, int recipientCount, byte[] inner) = await DecryptAsync(sealedMessage, recipient).ConfigureAwait(false);
         bool succeeded = false;
         try
         {
             CipherSuite suite = recipient.Suite;
-            InnerMessage fields = MessageFormat.ParseInner(inner, suite);
+            InnerMessage fields = MessageFormat.ParseInner(inner, suite, recipientCount);
+
+            // The signed recipient list must name this recipient: a recipient that re-encrypts the content to a
+            // third party can't add that party to the list without breaking the signature.
+            if (!fields.RecipientFingerprints.Any(f => f.Span.SequenceEqual(recipient.PublicIdentity.Fingerprint.Span)))
+            {
+                throw new MessageAuthenticationException("The message could not be authenticated.");
+            }
 
             PublicIdentity sender = await resolveSender(fields.SenderFingerprint).ConfigureAwait(false)
                 ?? throw new UnknownSenderException("The message's sender is not known.");
@@ -228,8 +307,8 @@ public sealed class SecureMessenger : ISecureMessenger
 
             byte[] bodyHash = await subtle.DigestAsync(DigestAlgorithm.Sha256, fields.Body).ConfigureAwait(false);
             byte[] signedData = MessageFormat.BuildSignedData(
-                header,
-                recipient.PublicIdentity.Fingerprint.Span,
+                envelope,
+                fields.RecipientFingerprintBytes.Span,
                 fields.SenderFingerprint.Span,
                 fields.MessageId.Span,
                 fields.SentAt,
@@ -263,7 +342,8 @@ public sealed class SecureMessenger : ISecureMessenger
                 value,
                 sender,
                 new Guid(fields.MessageId.Span, bigEndian: true),
-                DateTimeOffset.FromUnixTimeMilliseconds(fields.SentAt));
+                DateTimeOffset.FromUnixTimeMilliseconds(fields.SentAt),
+                [.. fields.RecipientFingerprints.Select(f => (ReadOnlyMemory<byte>)f.ToArray())]);
         }
         finally
         {
@@ -275,38 +355,67 @@ public sealed class SecureMessenger : ISecureMessenger
         }
     }
 
-    /// <summary>Generates an ephemeral key for <paramref name="recipient"/>, builds the header and derives the message key.</summary>
-    internal async Task<Envelope> CreateEnvelopeAsync(PublicIdentity recipient)
+    /// <summary>
+    /// Generates the ephemeral key, builds the header and wraps <paramref name="contentKey"/> for each recipient.
+    /// Returns the envelope: <c>header || stanzas || content IV</c> (section 6.1).
+    /// </summary>
+    private async Task<byte[]> CreateEnvelopeAsync(CipherSuite suite, List<PublicIdentity> recipients, byte[] contentKey, byte[] contentIv)
     {
-        CipherSuite suite = recipient.Suite;
-        CryptoKey recipientKey = await recipient.GetAgreementKeyAsync(subtle).ConfigureAwait(false);
-
         using CryptoKeyPair ephemeral = EphemeralKeySource is { } source
             ? await source(suite).ConfigureAwait(false)
             : await subtle.GenerateKeyAsync(suite.AgreementKeyGen, false, KeyUsages.DeriveBits).ConfigureAwait(false);
         byte[] ephemeralPublic = await subtle.ExportKeyAsync(KeyFormat.Raw, ephemeral.PublicKey).ConfigureAwait(false);
-        byte[] header = MessageFormat.BuildHeader(suite, ephemeralPublic);
-        try
+        byte[] header = MessageFormat.BuildHeader(suite, recipients.Count, ephemeralPublic);
+
+        var envelope = new List<byte>(MessageFormat.EnvelopeLength(suite, recipients.Count));
+        envelope.AddRange(header);
+        foreach (PublicIdentity recipient in recipients)
         {
-            (CryptoKey key, byte[] iv) = await DeriveMessageKeyAsync(suite, ephemeral.PrivateKey, recipientKey, ephemeralPublic, recipient.AgreementKey).ConfigureAwait(false);
-            return new Envelope(header, key, iv);
+            CryptoKey recipientKey = await recipient.GetAgreementKeyAsync(subtle).ConfigureAwait(false);
+            CryptoKey kek;
+            byte[] iv;
+            try
+            {
+                (kek, iv) = await DeriveMessageKeyAsync(suite, ephemeral.PrivateKey, recipientKey, ephemeralPublic, recipient.AgreementKey).ConfigureAwait(false);
+            }
+            catch (WebCryptoException ex)
+            {
+                throw new MessageFormatException("A recipient's agreement key cannot be used.", ex);
+            }
+
+            using (kek)
+            {
+                byte[] stanza = await subtle.EncryptAsync(new AesGcmParams(iv) { AdditionalData = header }, kek, contentKey).ConfigureAwait(false);
+                envelope.AddRange(stanza);
+            }
         }
-        catch (WebCryptoException ex)
-        {
-            throw new MessageFormatException("The recipient's agreement key cannot be used.", ex);
-        }
+
+        envelope.AddRange(contentIv);
+        return [.. envelope];
     }
 
-    /// <summary>Encrypts <paramref name="inner"/> and returns <c>header || ciphertext</c>.</summary>
-    internal async Task<byte[]> EncryptAsync(Envelope envelope, ReadOnlyMemory<byte> inner)
+    /// <summary>
+    /// For tests: encrypts an inner plaintext as it is (already signed, or not) to <paramref name="recipients"/> with a
+    /// fresh ephemeral key and content key, as someone who decrypted a message could do to forward it.
+    /// </summary>
+    internal async Task<byte[]> EncryptInnerAsync(CipherSuite suite, IReadOnlyList<PublicIdentity> recipients, ReadOnlyMemory<byte> inner)
     {
-        var parameters = new AesGcmParams(envelope.Iv) { AdditionalData = envelope.Header };
-        byte[] ciphertext = await subtle.EncryptAsync(parameters, envelope.Key, inner).ConfigureAwait(false);
-        return [.. envelope.Header, .. ciphertext];
+        byte[] contentKey = new byte[MessageFormat.KeyLength];
+        byte[] contentIv = new byte[MessageFormat.IvLength];
+        await EnsureRandomReadyAsync().ConfigureAwait(false);
+        crypto.GetRandomValues(contentKey);
+        crypto.GetRandomValues(contentIv);
+        byte[] envelope = await CreateEnvelopeAsync(suite, [.. recipients], contentKey, contentIv).ConfigureAwait(false);
+        using CryptoKey key = await ImportContentKeyAsync(contentKey).ConfigureAwait(false);
+        byte[] ciphertext = await subtle.EncryptAsync(new AesGcmParams(contentIv) { AdditionalData = envelope }, key, inner).ConfigureAwait(false);
+        return [.. envelope, .. ciphertext];
     }
 
-    /// <summary>Checks the header, derives the message key and decrypts. Returns the header and the inner plaintext.</summary>
-    internal async Task<(byte[] Header, byte[] Inner)> DecryptAsync(ReadOnlyMemory<byte> sealedMessage, PrivateIdentity recipient)
+    /// <summary>
+    /// Checks the header, finds the stanza that <paramref name="recipient"/> can unwrap and decrypts the content.
+    /// Returns the envelope, the recipient count and the inner plaintext.
+    /// </summary>
+    internal async Task<(byte[] Envelope, int RecipientCount, byte[] Inner)> DecryptAsync(ReadOnlyMemory<byte> sealedMessage, PrivateIdentity recipient)
     {
         ArgumentNullException.ThrowIfNull(recipient);
         if (sealedMessage.Length > options.MaxMessageSize)
@@ -314,14 +423,16 @@ public sealed class SecureMessenger : ISecureMessenger
             throw new MessageFormatException($"The message is {sealedMessage.Length} bytes, more than the maximum of {options.MaxMessageSize}.");
         }
 
-        CipherSuite suite = MessageFormat.ParseHeader(sealedMessage.Span);
+        (CipherSuite suite, int recipientCount) = MessageFormat.ParseHeader(sealedMessage.Span);
         if (!suite.Equals(recipient.Suite))
         {
             throw new UnsupportedSuiteException($"The message uses cipher suite {suite.Name} but the recipient {recipient.Suite.Name}.");
         }
 
         int headerLength = MessageFormat.HeaderLength(suite);
+        int envelopeLength = MessageFormat.EnvelopeLength(suite, recipientCount);
         byte[] header = sealedMessage[..headerLength].ToArray();
+        byte[] envelope = sealedMessage[..envelopeLength].ToArray();
         ReadOnlyMemory<byte> ephemeralPublic = sealedMessage[MessageFormat.HeaderPrefixLength..headerLength];
 
         CryptoKey ephemeralKey;
@@ -334,32 +445,64 @@ public sealed class SecureMessenger : ISecureMessenger
             throw new MessageFormatException("The message's ephemeral key is not a valid key.", ex);
         }
 
-        using (ephemeralKey)
+        byte[]? contentKey = null;
+        try
         {
-            CryptoKey key;
-            byte[] iv;
-            try
+            using (ephemeralKey)
             {
-                (key, iv) = await DeriveMessageKeyAsync(suite, recipient.AgreementKey, ephemeralKey, ephemeralPublic, recipient.PublicIdentity.AgreementKey).ConfigureAwait(false);
-            }
-            catch (WebCryptoException ex)
-            {
-                // For example a low-order ephemeral key, whose shared secret is all zero.
-                throw new MessageAuthenticationException("The message could not be authenticated.", ex);
-            }
-
-            using (key)
-            {
+                CryptoKey kek;
+                byte[] iv;
                 try
                 {
-                    var parameters = new AesGcmParams(iv) { AdditionalData = header };
-                    byte[] inner = await subtle.DecryptAsync(parameters, key, sealedMessage[headerLength..]).ConfigureAwait(false);
-                    return (header, inner);
+                    (kek, iv) = await DeriveMessageKeyAsync(suite, recipient.AgreementKey, ephemeralKey, ephemeralPublic, recipient.PublicIdentity.AgreementKey).ConfigureAwait(false);
                 }
                 catch (WebCryptoException ex)
                 {
+                    // For example a low-order ephemeral key, whose shared secret is all zero.
                     throw new MessageAuthenticationException("The message could not be authenticated.", ex);
                 }
+
+                // Stanzas don't say whom they are for, so the recipient tries each: only its own one authenticates.
+                using (kek)
+                {
+                    var parameters = new AesGcmParams(iv) { AdditionalData = header };
+                    for (int i = 0; i < recipientCount && contentKey is null; i++)
+                    {
+                        ReadOnlyMemory<byte> stanza = sealedMessage.Slice(headerLength + (i * MessageFormat.StanzaLength), MessageFormat.StanzaLength);
+                        try
+                        {
+                            contentKey = await subtle.DecryptAsync(parameters, kek, stanza).ConfigureAwait(false);
+                        }
+                        catch (WebCryptoException)
+                        {
+                            // Someone else's stanza, or a changed one.
+                        }
+                    }
+                }
+            }
+
+            if (contentKey is null)
+            {
+                throw new MessageAuthenticationException("The message could not be authenticated: it is not addressed to this identity, or it was changed.");
+            }
+
+            using CryptoKey key = await ImportContentKeyAsync(contentKey).ConfigureAwait(false);
+            try
+            {
+                var parameters = new AesGcmParams(envelope.AsMemory(envelopeLength - MessageFormat.IvLength)) { AdditionalData = envelope };
+                byte[] inner = await subtle.DecryptAsync(parameters, key, sealedMessage[envelopeLength..]).ConfigureAwait(false);
+                return (envelope, recipientCount, inner);
+            }
+            catch (WebCryptoException ex)
+            {
+                throw new MessageAuthenticationException("The message could not be authenticated.", ex);
+            }
+        }
+        finally
+        {
+            if (contentKey is not null)
+            {
+                CryptographicOperations.ZeroMemory(contentKey);
             }
         }
     }
@@ -396,17 +539,5 @@ public sealed class SecureMessenger : ISecureMessenger
                 CryptographicOperations.ZeroMemory(okm);
             }
         }
-    }
-
-    /// <summary>The per-message values a sender needs: the header, and the AES key and IV derived for it.</summary>
-    internal sealed class Envelope(byte[] header, CryptoKey key, byte[] iv) : IDisposable
-    {
-        public byte[] Header { get; } = header;
-
-        public CryptoKey Key { get; } = key;
-
-        public byte[] Iv { get; } = iv;
-
-        public void Dispose() => Key.Dispose();
     }
 }

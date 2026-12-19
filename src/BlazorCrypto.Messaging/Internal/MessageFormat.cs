@@ -20,8 +20,14 @@ internal static class MessageFormat
     public const int IvLength = 12;
     public const int MaxAttachments = ushort.MaxValue;
 
-    /// <summary>version, suite and flags, before the ephemeral key.</summary>
-    public const int HeaderPrefixLength = 3;
+    /// <summary>The most recipients one message can have.</summary>
+    public const int MaxRecipients = 64;
+
+    /// <summary>version, suite, flags and recipient count, before the ephemeral key.</summary>
+    public const int HeaderPrefixLength = 4;
+
+    /// <summary>One recipient's wrapped content key: AES-256-GCM of the 32-byte key, with its tag.</summary>
+    public const int StanzaLength = KeyLength + TagLength;
 
     /// <summary>content length and attachment count: the body of an empty message.</summary>
     public const int MinBodyLength = 4 + 2;
@@ -30,6 +36,9 @@ internal static class MessageFormat
     public const int SentAtOffset = MessageIdOffset + MessageIdLength;
     public const int SenderFingerprintOffset = SentAtOffset + SentAtLength;
     public const int SignatureOffset = SenderFingerprintOffset + FingerprintLength;
+
+    /// <summary>Where the recipient fingerprints start in the inner plaintext.</summary>
+    public static int RecipientsOffset(CipherSuite suite) => SignatureOffset + suite.SignatureLength;
 
     // Unix milliseconds that DateTimeOffset can represent.
     private const long MinUnixTimeMilliseconds = -62_135_596_800_000;
@@ -45,31 +54,41 @@ internal static class MessageFormat
 
     public static int HeaderLength(CipherSuite suite) => HeaderPrefixLength + suite.AgreementKeyLength;
 
-    /// <summary>message id, sent at, sender fingerprint and signature.</summary>
-    public static int InnerFixedLength(CipherSuite suite) => SignatureOffset + suite.SignatureLength;
+    /// <summary>Everything before the ciphertext: header, one stanza per recipient and the content IV.</summary>
+    public static int EnvelopeLength(CipherSuite suite, int recipientCount) => HeaderLength(suite) + (recipientCount * StanzaLength) + IvLength;
 
-    /// <summary>The smallest possible sealed message of a suite.</summary>
-    public static int MinMessageLength(CipherSuite suite) => HeaderLength(suite) + InnerFixedLength(suite) + MinBodyLength + TagLength;
+    /// <summary>message id, sent at, sender fingerprint, signature and the recipient fingerprints.</summary>
+    public static int InnerFixedLength(CipherSuite suite, int recipientCount) => RecipientsOffset(suite) + (recipientCount * FingerprintLength);
 
-    public static byte[] BuildHeader(CipherSuite suite, ReadOnlySpan<byte> ephemeralPublicKey)
+    /// <summary>The smallest possible sealed message of a suite with this many recipients.</summary>
+    public static int MinMessageLength(CipherSuite suite, int recipientCount = 1) =>
+        EnvelopeLength(suite, recipientCount) + InnerFixedLength(suite, recipientCount) + MinBodyLength + TagLength;
+
+    public static byte[] BuildHeader(CipherSuite suite, int recipientCount, ReadOnlySpan<byte> ephemeralPublicKey)
     {
         if (ephemeralPublicKey.Length != suite.AgreementKeyLength)
         {
             throw new SecureMessagingException($"The ephemeral public key is {ephemeralPublicKey.Length} bytes; suite {suite.Name} needs {suite.AgreementKeyLength}.");
         }
 
+        if (recipientCount is < 1 or > MaxRecipients)
+        {
+            throw new SecureMessagingException($"A message has 1 to {MaxRecipients} recipients, not {recipientCount}.");
+        }
+
         byte[] header = new byte[HeaderLength(suite)];
         header[0] = Version;
         header[1] = suite.Id;
         header[2] = 0; // flags
+        header[3] = (byte)recipientCount;
         ephemeralPublicKey.CopyTo(header.AsSpan(HeaderPrefixLength));
         return header;
     }
 
     /// <summary>Reads and checks the header at the start of a sealed message.</summary>
-    /// <exception cref="MessageFormatException">Unknown version, non-zero flags or too short.</exception>
+    /// <exception cref="MessageFormatException">Unknown version, non-zero flags, a bad recipient count or too short.</exception>
     /// <exception cref="UnsupportedSuiteException">Unknown suite.</exception>
-    public static CipherSuite ParseHeader(ReadOnlySpan<byte> message)
+    public static (CipherSuite Suite, int RecipientCount) ParseHeader(ReadOnlySpan<byte> message)
     {
         if (message.Length < HeaderPrefixLength)
         {
@@ -87,12 +106,18 @@ internal static class MessageFormat
             throw new MessageFormatException($"Unknown message flags 0x{message[2]:x2}.");
         }
 
-        if (message.Length < MinMessageLength(suite))
+        int recipientCount = message[3];
+        if (recipientCount is < 1 or > MaxRecipients)
+        {
+            throw new MessageFormatException($"The message has {recipientCount} recipients; it must have 1 to {MaxRecipients}.");
+        }
+
+        if (message.Length < MinMessageLength(suite, recipientCount))
         {
             throw new MessageFormatException("The message is too short.");
         }
 
-        return suite;
+        return (suite, recipientCount);
     }
 
     public static byte[] HkdfSalt(ReadOnlySpan<byte> ephemeralPublicKey, ReadOnlySpan<byte> recipientAgreementKey) =>
@@ -135,20 +160,31 @@ internal static class MessageFormat
         }
     }
 
-    /// <summary>Writes the message id, sent-at time and sender fingerprint at the start of the inner plaintext.</summary>
-    public static void WriteInnerFields(Span<byte> inner, ReadOnlySpan<byte> messageId, long sentAt, ReadOnlySpan<byte> senderFingerprint)
+    /// <summary>
+    /// Writes the message id, sent-at time and sender fingerprint at the start of the inner plaintext, and the
+    /// recipient fingerprints after the signature.
+    /// </summary>
+    public static void WriteInnerFields(
+        Span<byte> inner,
+        CipherSuite suite,
+        ReadOnlySpan<byte> messageId,
+        long sentAt,
+        ReadOnlySpan<byte> senderFingerprint,
+        ReadOnlySpan<byte> recipientFingerprints)
     {
         messageId.CopyTo(inner.Slice(MessageIdOffset, MessageIdLength));
         BinaryPrimitives.WriteInt64BigEndian(inner.Slice(SentAtOffset, SentAtLength), sentAt);
         senderFingerprint.CopyTo(inner.Slice(SenderFingerprintOffset, FingerprintLength));
+        recipientFingerprints.CopyTo(inner[RecipientsOffset(suite)..]);
     }
 
     /// <summary>
-    /// <c>"BlazorCrypto.Messaging/v1/sign" || header || recipient fingerprint || sender fingerprint || message id || sent at || SHA-256(body)</c>.
+    /// <c>"BlazorCrypto.Messaging/v1/sign" || envelope || recipient fingerprints || sender fingerprint || message id || sent at || SHA-256(body)</c>,
+    /// where the envelope is the header, the stanzas and the content IV.
     /// </summary>
     public static byte[] BuildSignedData(
-        ReadOnlySpan<byte> header,
-        ReadOnlySpan<byte> recipientFingerprint,
+        ReadOnlySpan<byte> envelope,
+        ReadOnlySpan<byte> recipientFingerprints,
         ReadOnlySpan<byte> senderFingerprint,
         ReadOnlySpan<byte> messageId,
         long sentAt,
@@ -156,14 +192,16 @@ internal static class MessageFormat
     {
         Span<byte> sentAtBytes = stackalloc byte[SentAtLength];
         BinaryPrimitives.WriteInt64BigEndian(sentAtBytes, sentAt);
-        return [.. SignLabel, .. header, .. recipientFingerprint, .. senderFingerprint, .. messageId, .. sentAtBytes, .. bodyHash];
+        return [.. SignLabel, .. envelope, .. recipientFingerprints, .. senderFingerprint, .. messageId, .. sentAtBytes, .. bodyHash];
     }
 
     /// <summary>Parses the decrypted inner plaintext. Does not verify the signature.</summary>
-    /// <exception cref="MessageFormatException">The plaintext is truncated or malformed, or the padding is not all zero.</exception>
-    public static InnerMessage ParseInner(ReadOnlyMemory<byte> inner, CipherSuite suite)
+    /// <exception cref="MessageFormatException">
+    /// The plaintext is truncated or malformed, a recipient is listed twice, or the padding is not all zero.
+    /// </exception>
+    public static InnerMessage ParseInner(ReadOnlyMemory<byte> inner, CipherSuite suite, int recipientCount)
     {
-        int fixedLength = InnerFixedLength(suite);
+        int fixedLength = InnerFixedLength(suite, recipientCount);
         ReadOnlySpan<byte> span = inner.Span;
         if (span.Length < fixedLength + MinBodyLength)
         {
@@ -213,11 +251,27 @@ internal static class MessageFormat
             throw new MessageFormatException("The message padding is not all zero.");
         }
 
+        int recipientsOffset = RecipientsOffset(suite);
+        var recipients = new ReadOnlyMemory<byte>[recipientCount];
+        for (int i = 0; i < recipientCount; i++)
+        {
+            recipients[i] = inner.Slice(recipientsOffset + (i * FingerprintLength), FingerprintLength);
+            for (int j = 0; j < i; j++)
+            {
+                if (recipients[j].Span.SequenceEqual(recipients[i].Span))
+                {
+                    throw new MessageFormatException("The message lists a recipient twice.");
+                }
+            }
+        }
+
         return new InnerMessage(
             inner.Slice(MessageIdOffset, MessageIdLength),
             sentAt,
             inner.Slice(SenderFingerprintOffset, FingerprintLength),
             inner.Slice(SignatureOffset, suite.SignatureLength),
+            inner.Slice(recipientsOffset, recipientCount * FingerprintLength),
+            recipients,
             inner[fixedLength..position],
             content,
             attachments);
@@ -246,6 +300,8 @@ internal sealed record InnerMessage(
     long SentAt,
     ReadOnlyMemory<byte> SenderFingerprint,
     ReadOnlyMemory<byte> Signature,
+    ReadOnlyMemory<byte> RecipientFingerprintBytes,
+    IReadOnlyList<ReadOnlyMemory<byte>> RecipientFingerprints,
     ReadOnlyMemory<byte> Body,
     ReadOnlyMemory<byte> Content,
     IReadOnlyList<ReadOnlyMemory<byte>> Attachments);

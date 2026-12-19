@@ -67,26 +67,52 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
         Check.Bytes((byte[])[1, 2, 3], opened.Message.Content, "content");
     }
 
+    private static string[] Recipients(JsonElement vector) =>
+        [.. vector.GetProperty("recipients").EnumerateArray().Select(r => r.GetString()!)];
+
     private async Task Open()
     {
         using PrivateIdentity bob = await ImportIdentityAsync(Vectors.GetProperty("recipient"));
-        var alice = PublicIdentity.Parse(Vectors.GetProperty("sender").GetProperty("publicIdentity").GetString()!);
+        using PrivateIdentity aliceKeys = await ImportIdentityAsync(Vectors.GetProperty("sender"));
+        var parties = new Dictionary<string, PrivateIdentity> { ["recipient"] = bob, ["sender"] = aliceKeys };
+        PublicIdentity alice = aliceKeys.PublicIdentity;
         foreach (JsonElement vector in Vectors.GetProperty("messages").EnumerateArray())
         {
             string name = vector.GetProperty("name").GetString()!;
-            OpenedMessage<Raw> opened = await Messenger().OpenAsync(Hex(vector, "sealed"), new RawSerializer(), bob, alice);
-            Check.Equal(alice, opened.Sender, $"{name}: sender");
-            Check.Bytes(Hex(vector, "content"), opened.Message.Content, $"{name}: content");
-            string[] attachments = [.. vector.GetProperty("attachments").EnumerateArray().Select(a => a.GetString()!)];
-            Check.Equal(attachments.Length, opened.Message.Attachments.Length, $"{name}: attachment count");
-            for (int i = 0; i < attachments.Length; i++)
+            string[] recipients = Recipients(vector);
+            if (!recipients.Contains("sender"))
             {
-                Check.Hex(attachments[i], opened.Message.Attachments[i], $"{name}: attachment {i}");
+                await Check.ThrowsAsync<MessageAuthenticationException>(() =>
+                    Messenger().OpenAsync(Hex(vector, "sealed"), new RawSerializer(), aliceKeys, alice));
             }
 
-            Check.Equal(new Guid(Hex(vector, "messageId"), bigEndian: true), opened.MessageId, $"{name}: message ID");
-            Check.Equal(vector.GetProperty("sentAt").GetInt64(), opened.SentAt.ToUnixTimeMilliseconds(), $"{name}: sent at");
+            foreach (string party in recipients)
+            {
+                OpenedMessage<Raw> opened = await Messenger().OpenAsync(Hex(vector, "sealed"), new RawSerializer(), parties[party], alice);
+                Check.Equal(recipients.Length, opened.RecipientFingerprints.Count, $"{name} as {party}: recipient count");
+                for (int i = 0; i < recipients.Length; i++)
+                {
+                    Check.Hex(Vectors.GetProperty(recipients[i]).GetProperty("fingerprint").GetString()!, opened.RecipientFingerprints[i], $"{name} as {party}: recipient {i}");
+                }
+
+                CheckOpened(vector, opened, alice, $"{name} as {party}");
+            }
         }
+    }
+
+    private static void CheckOpened(JsonElement vector, OpenedMessage<Raw> opened, PublicIdentity alice, string name)
+    {
+        Check.Equal(alice, opened.Sender, $"{name}: sender");
+        Check.Bytes(Hex(vector, "content"), opened.Message.Content, $"{name}: content");
+        string[] attachments = [.. vector.GetProperty("attachments").EnumerateArray().Select(a => a.GetString()!)];
+        Check.Equal(attachments.Length, opened.Message.Attachments.Length, $"{name}: attachment count");
+        for (int i = 0; i < attachments.Length; i++)
+        {
+            Check.Hex(attachments[i], opened.Message.Attachments[i], $"{name}: attachment {i}");
+        }
+
+        Check.Equal(new Guid(Hex(vector, "messageId"), bigEndian: true), opened.MessageId, $"{name}: message ID");
+        Check.Equal(vector.GetProperty("sentAt").GetInt64(), opened.SentAt.ToUnixTimeMilliseconds(), $"{name}: sent at");
     }
 
     private async Task Seal()
@@ -99,7 +125,13 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
             byte[] expected = Hex(vector, "sealed");
             byte[] messageId = Hex(vector, "messageId");
             SecureMessenger messenger = Messenger(vector.GetProperty("sentAt").GetInt64());
-            messenger.MessageIdSource = destination => messageId.CopyTo(destination);
+            var random = new Dictionary<string, byte[]>
+            {
+                ["content-key"] = Hex(vector, "contentKey"),
+                ["content-iv"] = Hex(vector, "contentIv"),
+                ["message-id"] = messageId,
+            };
+            messenger.RandomSource = (purpose, destination) => random[purpose].CopyTo(destination);
             messenger.EphemeralKeySource = async s => new CryptoKeyPair(
                 await crypto.Subtle.ImportKeyAsync(KeyFormat.Raw, Hex(vector, "ephemeralPublicKey"), s.AgreementKeyImport, true, KeyUsages.None),
                 await crypto.Subtle.ImportKeyAsync(KeyFormat.Pkcs8, Hex(vector, "ephemeralPrivateKeyPkcs8"), s.AgreementKeyImport, false, KeyUsages.DeriveBits));
@@ -108,7 +140,12 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
                 Hex(vector, "content"),
                 [.. vector.GetProperty("attachments").EnumerateArray().Select(a => (ReadOnlyMemory<byte>)Convert.FromHexString(a.GetString()!))]);
             var padding = Enum.Parse<MessagePadding>(vector.GetProperty("padding").GetString()!);
-            SealedMessage sealedMessage = await messenger.SealAsync(message, new RawSerializer(), alice, bob.PublicIdentity, new SealOptions { Padding = padding });
+            // A vector that lists the sender last was sealed with IncludeSender.
+            string[] recipients = Recipients(vector);
+            bool includeSender = recipients[^1] == "sender";
+            Check.True(recipients.SkipLast(includeSender ? 1 : 0).All(r => r == "recipient"), $"{name}: recipient list");
+            SealedMessage sealedMessage = await messenger.SealAsync(
+                message, new RawSerializer(), alice, bob.PublicIdentity, new SealOptions { Padding = padding, IncludeSender = includeSender });
             byte[] actual = sealedMessage.Data.ToArray();
 
             if (suite == CipherSuite.X25519Ed25519)
@@ -120,11 +157,11 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
 
             // Web Crypto's ECDSA signatures are randomized: everything but the signature must match.
             Check.Equal(expected.Length, actual.Length, $"{name}: sealed length");
-            int headerLength = MessageFormat.HeaderLength(suite);
-            Check.Bytes(expected.AsMemory(0, headerLength), actual.AsMemory(0, headerLength), $"{name}: header");
-            (_, byte[] expectedInner) = await messenger.DecryptAsync(expected, bob);
-            (_, byte[] actualInner) = await messenger.DecryptAsync(actual, bob);
-            Range signature = MessageFormat.SignatureOffset..MessageFormat.InnerFixedLength(suite);
+            int envelopeLength = MessageFormat.EnvelopeLength(suite, recipients.Length);
+            Check.Bytes(expected.AsMemory(0, envelopeLength), actual.AsMemory(0, envelopeLength), $"{name}: envelope");
+            (_, _, byte[] expectedInner) = await messenger.DecryptAsync(expected, bob);
+            (_, _, byte[] actualInner) = await messenger.DecryptAsync(actual, bob);
+            Range signature = MessageFormat.SignatureOffset..MessageFormat.RecipientsOffset(suite);
             expectedInner.AsSpan(signature).Clear();
             actualInner.AsSpan(signature).Clear();
             Check.Bytes(expectedInner, actualInner, $"{name}: inner plaintext outside the signature");

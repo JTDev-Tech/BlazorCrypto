@@ -4,7 +4,7 @@ using BlazorCrypto.Messaging.Serialization;
 namespace BlazorCrypto.Messaging;
 
 /// <summary>
-/// Seals messages for one recipient and opens messages sealed for you. See docs/messaging-design.md.
+/// Seals messages for one or more recipients and opens messages sealed for you. See docs/messaging-design.md.
 /// </summary>
 /// <remarks>
 /// Messages are stateless: each one has a fresh ephemeral key and the sender's signature, so they can be sent in any
@@ -35,6 +35,26 @@ public interface ISecureMessenger
     /// <summary>Serializes with System.Text.Json, then signs and encrypts.</summary>
     /// <inheritdoc cref="SealAsync{T}(T, IMessageSerializer{T}, PrivateIdentity, PublicIdentity, SealOptions?)"/>
     Task<SealedMessage> SealAsync<T>(T message, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity sender, PublicIdentity recipient, SealOptions? options = null);
+
+    /// <summary>
+    /// Serializes, signs and encrypts <paramref name="message"/> once for several <paramref name="recipients"/>. Each
+    /// one can open it; each extra recipient adds about 80 bytes. To be able to open your own message, include your
+    /// public identity or set <see cref="SealOptions.IncludeSender"/>.
+    /// </summary>
+    /// <typeparam name="T">The message type.</typeparam>
+    /// <param name="message">The message.</param>
+    /// <param name="serializer">Turns the message into bytes.</param>
+    /// <param name="sender">Your identity.</param>
+    /// <param name="recipients">1 to 64 identities, each listed once, of the same suite as <paramref name="sender"/>.</param>
+    /// <param name="options">Optional settings, such as padding.</param>
+    /// <exception cref="ArgumentException">No recipients, more than 64, or a recipient listed twice.</exception>
+    /// <exception cref="UnsupportedSuiteException">A recipient uses a different suite from the sender.</exception>
+    /// <exception cref="MessageFormatException">The message is larger than <see cref="SecureMessagingOptions.MaxMessageSize"/>.</exception>
+    Task<SealedMessage> SealAsync<T>(T message, IMessageSerializer<T> serializer, PrivateIdentity sender, IReadOnlyList<PublicIdentity> recipients, SealOptions? options = null);
+
+    /// <summary>Serializes with System.Text.Json, then signs and encrypts once for several recipients.</summary>
+    /// <inheritdoc cref="SealAsync{T}(T, IMessageSerializer{T}, PrivateIdentity, IReadOnlyList{PublicIdentity}, SealOptions?)"/>
+    Task<SealedMessage> SealAsync<T>(T message, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity sender, IReadOnlyList<PublicIdentity> recipients, SealOptions? options = null);
 
     /// <summary>Decrypts a message sealed for <paramref name="recipient"/>, verifies the sender and deserializes it.</summary>
     /// <typeparam name="T">The message type.</typeparam>

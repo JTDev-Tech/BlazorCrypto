@@ -1,12 +1,14 @@
 # BlazorCrypto.Messaging
 
-End-to-end encrypted messages between two parties in Blazor WebAssembly, built on
+End-to-end encrypted messages in Blazor WebAssembly, between two parties or a small group, built on
 [BlazorCrypto](https://www.nuget.org/packages/BlazorCrypto) and the browser's Web Crypto API. Messages are your own
 C# objects, from a line of text to a full-size photo (up to 20 MiB by default). The server that carries them can't
 read or change them.
 
-- **Sealed messages:** each message is encrypted to the recipient with a fresh ephemeral key and signed by the
-  sender. No session state, so messages can arrive in any order over any channel.
+- **Sealed messages:** each message is encrypted with a fresh ephemeral key and signed by the sender. No session
+  state, so messages can arrive in any order over any channel.
+- **One or more recipients:** seal a message to up to 64 recipients; the content is encrypted once, so a photo
+  isn't copied per recipient. `IncludeSender` lets the sender open their own messages on their other devices.
 - **Your types:** `SealAsync<T>` / `OpenAsync<T>` take any object. The default serializer is System.Text.Json
   with source generation; an `Attachment` property (an image, a file) travels as raw bytes, not base64.
 - **Two cipher suites:** X25519 + Ed25519 (`CipherSuite.X25519Ed25519`), and ECDH + ECDSA on P-256
@@ -48,10 +50,15 @@ string myCard = me.PublicIdentity.ToString();   // share this; others use Public
 var photo = new Attachment(imageBytes, "image/jpeg", "cat.jpg");
 SealedMessage sealedMessage = await Messenger.SealAsync(new ChatMessage("Look!", photo), ChatJson.Default.ChatMessage, me, contact);
 
+// Several recipients, and a copy the sender can open on any of their devices.
+SealedMessage toGroup = await Messenger.SealAsync(
+    new ChatMessage("Hi all", null), ChatJson.Default.ChatMessage, me, [alice, bob], new SealOptions { IncludeSender = true });
+
 // On the other side: decrypt, check the signature, then deserialize.
 OpenedMessage<ChatMessage> opened = await Messenger.OpenAsync(bytes, ChatJson.Default.ChatMessage, me, expectedSender: contact);
 ```
 
+`opened.RecipientFingerprints` lists everyone the sender sealed the message to; each recipient can see it.
 `OpenAsync` also takes an `ISenderResolver`, usually your contact list, when the sender isn't known in advance.
 Failures throw `SecureMessagingException` subclasses: `MessageAuthenticationException` for a changed or
 wrongly addressed message, `UnknownSenderException`, `MessageFormatException` and `UnsupportedSuiteException`.
