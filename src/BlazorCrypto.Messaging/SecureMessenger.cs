@@ -25,9 +25,6 @@ public sealed class SecureMessenger : ISecureMessenger
     public Task<PrivateIdentity> CreateIdentityAsync(CipherSuite suite, bool extractable) => throw new NotImplementedException();
 
     /// <inheritdoc/>
-    public Task<PrivateIdentity> ImportIdentityAsync(PrivateIdentityData data, bool extractable = false) => throw new NotImplementedException();
-
-    /// <inheritdoc/>
     public Task<SealedMessage> SealAsync<T>(T message, IMessageSerializer<T> serializer, PrivateIdentity sender, PublicIdentity recipient, SealOptions? options = null) =>
         throw new NotImplementedException();
 

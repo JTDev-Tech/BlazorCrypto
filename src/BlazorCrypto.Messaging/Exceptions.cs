@@ -96,3 +96,82 @@ public sealed class UnknownSenderException : SecureMessagingException
     {
     }
 }
+
+/// <summary>The PIN is wrong, or the PIN-protected blob was changed.</summary>
+public sealed class IncorrectPinException : SecureMessagingException
+{
+    /// <summary>Creates an exception.</summary>
+    public IncorrectPinException()
+    {
+    }
+
+    /// <summary>Creates an exception with a message.</summary>
+    public IncorrectPinException(string message) : base(message)
+    {
+    }
+
+    /// <summary>Creates an exception with a message and inner exception.</summary>
+    public IncorrectPinException(string message, Exception? innerException) : base(message, innerException)
+    {
+    }
+
+    /// <summary>Wrong PINs still allowed before the device key is deleted.</summary>
+    public int RemainingAttempts { get; init; }
+}
+
+/// <summary>Too many wrong PINs: the device key was deleted. Restore the identity from its password backup.</summary>
+public sealed class PinAttemptsExceededException : SecureMessagingException
+{
+    /// <summary>Creates an exception.</summary>
+    public PinAttemptsExceededException()
+    {
+    }
+
+    /// <summary>Creates an exception with a message.</summary>
+    public PinAttemptsExceededException(string message) : base(message)
+    {
+    }
+
+    /// <summary>Creates an exception with a message and inner exception.</summary>
+    public PinAttemptsExceededException(string message, Exception? innerException) : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>The PIN-protected blob's device key is not on this device: it belongs to another device, or was forgotten.</summary>
+public sealed class DeviceKeyNotFoundException : SecureMessagingException
+{
+    /// <summary>Creates an exception.</summary>
+    public DeviceKeyNotFoundException()
+    {
+    }
+
+    /// <summary>Creates an exception with a message.</summary>
+    public DeviceKeyNotFoundException(string message) : base(message)
+    {
+    }
+
+    /// <summary>Creates an exception with a message and inner exception.</summary>
+    public DeviceKeyNotFoundException(string message, Exception? innerException) : base(message, innerException)
+    {
+    }
+}
+
+/// <summary>The backup password is wrong, or the backup was changed.</summary>
+public sealed class IncorrectPasswordException : SecureMessagingException
+{
+    /// <summary>Creates an exception.</summary>
+    public IncorrectPasswordException()
+    {
+    }
+
+    /// <summary>Creates an exception with a message.</summary>
+    public IncorrectPasswordException(string message) : base(message)
+    {
+    }
+
+    /// <summary>Creates an exception with a message and inner exception.</summary>
+    public IncorrectPasswordException(string message, Exception? innerException) : base(message, innerException)
+    {
+    }
+}

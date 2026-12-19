@@ -20,7 +20,7 @@ It never transports anything: sending, storing and routing the sealed bytes is t
 | Serialization | **Pluggable** `IMessageSerializer<T>`. The default is System.Text.Json with source generation (`JsonTypeInfo<T>`, trim/AOT safe). Binary content travels as raw bytes in an attachment section, not as base64. |
 | Algorithms | **Versioned cipher suites**, with the suite ID in every message. Suite 1 is X25519 + Ed25519; suite 2 is P-256 ECDH + ECDSA. |
 | Size | **One-shot** AES-GCM over the whole message, capped at **20 MiB** by default (configurable). |
-| Key storage | **Interface only** (`IIdentityStore`). The app persists keys; the library imports and exports them. |
+| Key storage | Keys leave the browser only **wrapped**: with a **PIN plus a non-extractable device key** (IndexedDB) for the copy kept on the device, and with the user's **password** for the backup the app stores on its server, so the user can sign in on other devices. The app stores both blobs. See section 5. |
 | Trust | The **app** distributes public identities. The library gives **fingerprints** and two-party **safety numbers** for out-of-band checks. |
 | Location | `src/BlazorCrypto.Messaging` in this repository, released as its own NuGet package alongside BlazorCrypto. |
 
@@ -44,9 +44,12 @@ including the server that relays them:
   ruled out. The wire format's version byte leaves room to add them later.
 - **Replays.** A message can be delivered twice. Each message carries a random `MessageId` and the sender's
   timestamp, and both are signed; deduplicating is up to the app.
-- **Metadata.** Who talks to whom, when, and roughly how much. Optional padding (section 5.5) hides exact sizes.
+- **Metadata.** Who talks to whom, when, and roughly how much. Optional padding (section 6.5) hides exact sizes.
 - **Deniability.** Signatures are non-repudiable: the recipient can prove to a third party that the sender signed the message.
 - **A compromised endpoint**, such as XSS, a malicious browser extension or a tampered app bundle. A web app can't defend against code running in its own origin.
+- **A server that learns the backup password.** It could unwrap the backup. Keeping the backup password away from
+  the server is the app's job (section 5.3).
+- **A full copy of the browser profile.** It may hold the device key, leaving only the PIN to brute-force (section 5.2).
 - **Key distribution.** If the app hands the user the wrong public key, the library can't know. That's what safety numbers are for.
 
 ## 3. Cipher suites
@@ -88,26 +91,141 @@ For suite 1 the encoding is 66 bytes, or 88 base64url characters.
   `SHA-512("BlazorCrypto.Messaging/v1/safety-number" || first || second)`. The result is shown as 60 decimal digits in
   12 groups of 5: group *i* is bytes `5i .. 5i+4` of the hash read as a big-endian integer, modulo 100000. Both users see the same number, and compare it in person or over a trusted channel.
 
-### Persistence
+## 5. Protecting identities and using them on several devices
 
-The library can't persist keys itself (that would need IndexedDB, which was ruled out). The app chooses where they go:
+A new user generates an identity once. After that the private keys never leave the browser unwrapped: the library
+only ever hands the app **wrapped** blobs. There are two kinds, for two purposes:
 
-- `PrivateIdentity.ExportAsync()` gives `PrivateIdentityData`: the suite plus the PKCS#8 encoding of both private keys.
-  This only works for identities created with `extractable: true`.
-- `ISecureMessenger.ImportIdentityAsync(PrivateIdentityData, extractable)` restores it.
-  Imported keys are non-extractable unless asked otherwise.
-- `IIdentityStore` is the interface an app implements, for example on top of its own encrypted backend or a
-  password-wrapped blob in local storage. The library ships no implementation in v1.
+| Blob | Wrapped with | Stored | Used for |
+| --- | --- | --- | --- |
+| `PinProtectedIdentity` | The user's **PIN** *and* a **device key** | On this device, by the app (`IIdentityStore`) | Unlocking quickly each session |
+| `PasswordProtectedIdentity` | The user's **password** | On the server, by the app | Restoring the identity on another device |
 
-The docs will be explicit that persisting a private identity makes it extractable, which weakens what
-non-extractable keys normally guarantee. An IndexedDB store (which can keep non-extractable `CryptoKey`s) is a
-possible follow-up package.
+Restoring the identity on a new device lets the user open every message ever sealed to it, as long as the app has
+kept those messages (on its server, for example). Messages the user *sent* are sealed to the recipient only, so they
+can't be read on another device; that was ruled out of scope.
 
-## 5. Message format
+### 5.1 Flows
+
+```csharp
+// New user, first device
+using PrivateIdentity me = await messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: true);
+PinProtectedIdentity local = await protector.ProtectWithPinAsync(me, pin);
+PasswordProtectedIdentity backup = await protector.CreateBackupAsync(me, password);
+await identityStore.SaveAsync("me", local);          // app's storage on this device
+await api.UploadBackupAsync(backup.ToBytes());       // app's server
+
+// Returning user, same device
+PinProtectedIdentity local = (await identityStore.LoadAsync("me"))!;
+using PrivateIdentity me = await protector.UnlockWithPinAsync(local, pin);
+
+// Same user, new device
+var backup = PasswordProtectedIdentity.FromBytes(await api.DownloadBackupAsync());
+using PrivateIdentity me = await protector.RestoreBackupAsync(backup, password, extractable: true);
+await identityStore.SaveAsync("me", await protector.ProtectWithPinAsync(me, newPin));  // PIN for this device
+```
+
+- Wrapping uses Web Crypto `wrapKey`, which only accepts **extractable** keys. An identity therefore has to be
+  created, restored or unlocked with `extractable: true` to make a new blob from it. After that, unlock it
+  non-extractable for everyday use (`UnlockWithPinAsync`'s default).
+- **Changing the PIN**: unlock with `extractable: true` and protect again with the new PIN.
+  **Changing the password**: restore the backup with the old password, create a new backup, upload it.
+- Each device has its own device key and its own PIN blob. All devices share one server backup.
+- The private keys go from the browser's key store into wrapped form inside `wrapKey` / `unwrapKey`, so they never appear as bytes in .NET or JavaScript memory.
+
+### 5.2 PIN protection on the device
+
+A PIN is far too small to protect keys on its own: a 6-digit PIN has a million values, and a copied blob can be
+attacked offline with no limit on guesses. So the PIN blob has two layers:
+
+1. **Inner layer: PIN.** `KEK = PBKDF2-SHA-256(PIN, random 16-byte salt, 600,000 iterations)`. Each private key is
+   wrapped with `wrapKey("pkcs8", key, KEK, AES-GCM)`, with a random IV and the header plus the key's role
+   (`"signing"` / `"agreement"`) as associated data.
+2. **Outer layer: device key.** The inner result is encrypted with AES-256-GCM under a **device key**: a random
+   AES key generated with `extractable: false` and kept in **IndexedDB**. IndexedDB can store a `CryptoKey` object
+   itself, so the key bytes can't be read even by the page's own scripts. Only the browser can use the key.
+
+A blob copied off the device (from an app backup, a sync service, a leaked server) is useless without the device
+key, which never leaves the browser profile.
+
+**Attempt limit.** The library counts wrong PINs next to the device key. After `MaxPinAttempts` (default 10) it
+deletes the device key, which makes that device's PIN blob permanently unusable. The user then restores from the
+server backup with their password. This stops guessing through the app's UI. It can't stop malicious code already
+running in the app's origin, which could reset the counter.
+
+**What it does not protect against.** Someone with a full copy of the browser profile from disk may be able to
+recover the device key, depending on the browser and OS. They can then brute-force the PIN offline: a 6-digit PIN
+falls in minutes on one GPU, even at 600,000 iterations. The docs will recommend 6+ digits, or a longer passcode,
+and say plainly that the PIN guards the device copy against casual access, not against a compromised device.
+
+**Device key storage.** `IDeviceKeyStore` abstracts it; the library ships `IndexedDbDeviceKeyStore`, its default.
+That needs a small JS module in the package (IndexedDB has no .NET API), so `BlazorCrypto.Messaging` becomes a
+Razor class library like BlazorCrypto. Database `BlazorCrypto.Messaging`, object store `deviceKeys`, one record per
+device key ID: `{ key: CryptoKey, failedAttempts: number }`. The PIN blob stores the device key ID, so one device can
+hold several identities.
+
+### 5.3 Password backup for the server
+
+`KEK = PBKDF2-SHA-256(password, random 16-byte salt, iterations)`, then each private key is wrapped with
+`wrapKey("pkcs8", key, KEK, AES-GCM)` as in 5.2. No device key is involved, so any device can restore it with the
+password alone.
+
+- The iteration count (default 600,000, OWASP's figure for PBKDF2-SHA-256) and salt are stored in the blob, so the
+  default can be raised later without breaking old backups. Web Crypto has no memory-hard KDF such as Argon2, so
+  the password's strength is what protects the backup against a leaked server database.
+- The blob's public identity is readable without the password, so the app can show or check whose backup it is.
+
+> **The app must make sure the server never learns this password.** The server stores the backup. If it also
+> receives the password, for example because the user logs in with the same password, the server (or whoever
+> breaches it) can unwrap the user's keys, and end-to-end encryption is gone. Either use a separate backup
+> passphrase, or have the client derive two independent values from the login password and send the server only
+> the login one (a different salt or an HKDF label for each, or a protocol such as OPAQUE). The library takes
+> the password it is given and does not check this; the README will say so prominently.
+
+### 5.4 Formats
+
+All integers are big-endian. Both blobs start with the public identity, so they can be checked before unwrapping.
+
+```
+PinProtectedIdentity      = version (1, = 0x01) || kind (1, = 0x01)
+                         || public identity length (2) || public identity
+                         || device key ID (16) || PBKDF2 iterations (4) || salt (16)
+                         || outer IV (12) || AES-GCM(device key, outer IV, aad = everything before the IV, plaintext = inner)
+inner                     = wrapped signing key || wrapped agreement key
+wrapped key               = IV (12) || length (2) || wrapKey output
+
+PasswordProtectedIdentity = version (1, = 0x01) || kind (1, = 0x02)
+                         || public identity length (2) || public identity
+                         || KDF (1, = 0x01 PBKDF2-SHA-256) || iterations (4) || salt (16)
+                         || wrapped signing key || wrapped agreement key
+```
+
+Each `wrapKey` call uses AES-GCM with associated data = the blob's header up to the wrapped keys, followed by the
+key's role. Changing any header byte, including the public identity or the iteration count, or swapping the two
+wrapped keys, makes unwrapping fail. The unwrapped keys are imported with their suite's algorithms and the
+usages they need (`sign`, `deriveBits`), and can't be used for anything else.
+
+### 5.5 API
+
+| Member of `IIdentityProtector` | |
+| --- | --- |
+| `ProtectWithPinAsync(identity, pin)` → `PinProtectedIdentity` | Creates a device key if needed and wraps the identity with PIN + device key. |
+| `UnlockWithPinAsync(blob, pin, extractable = false)` → `PrivateIdentity` | Unwraps; counts failures; deletes the device key after `MaxPinAttempts`. |
+| `CreateBackupAsync(identity, password)` → `PasswordProtectedIdentity` | Wraps the identity with the password, for the server. |
+| `RestoreBackupAsync(blob, password, extractable = false)` → `PrivateIdentity` | Unwraps a backup on any device. |
+| `ForgetDeviceAsync(blob)` | Deletes the blob's device key, for example on sign-out. |
+
+`PinProtectedIdentity` and `PasswordProtectedIdentity` expose `PublicIdentity`, `ToBytes()`, `FromBytes()` and
+base64url helpers. `IdentityProtectionOptions` holds `MaxPinAttempts` (10), `MinPinLength` (6),
+`PinIterations` (600,000) and `PasswordIterations` (600,000).
+
+There is no API to export an identity's private keys unwrapped. `IIdentityStore` stores `PinProtectedIdentity` blobs.
+
+## 6. Message format
 
 All integers are big-endian. `||` is concatenation.
 
-### 5.1 Outer message (what the app stores and sends)
+### 6.1 Outer message (what the app stores and sends)
 
 ```
 SealedMessage = header || AES-256-GCM(key, iv, aad = header, plaintext = inner)   (16-byte tag at the end)
@@ -118,7 +236,7 @@ header        = version (1, = 0x01) || suite (1) || flags (1, = 0x00) || ephemer
 The header is authenticated as AES-GCM associated data, so changing the version, suite, flags or ephemeral key
 makes decryption fail. Non-zero flags are rejected in v1; they are reserved for later options.
 
-### 5.2 Key derivation
+### 6.2 Key derivation
 
 ```
 shared  = ECDH / X25519 (ephemeral private key, recipient agreement public key)     [deriveBits, full length]
@@ -131,7 +249,7 @@ key, iv = okm[0..32], okm[32..44]
 Every message has a fresh ephemeral key, so each AES key is used exactly once and the derived IV is safe. The AES
 key is imported non-extractable, and the ephemeral key pair is discarded right after sealing.
 
-### 5.3 Inner plaintext (only the recipient sees this)
+### 6.3 Inner plaintext (only the recipient sees this)
 
 ```
 inner      = message id (16, random) || sent at (8, Unix time in ms, from TimeProvider)
@@ -144,7 +262,7 @@ body       = content length (4) || content || attachment count (2) || { attachme
 The attachment section holds only the raw bytes. A parser reads `body` exactly; whatever follows must be zero bytes
 (padding), or the message is rejected.
 
-### 5.4 Signature
+### 6.4 Signature
 
 ```
 signed   = "BlazorCrypto.Messaging/v1/sign" || header || recipient fingerprint || sender fingerprint
@@ -159,19 +277,19 @@ signature = Sign(sender signing private key, signed)       [Ed25519, or ECDSA P-
   `expectedSender` argument), checks that the sender's suite matches, then verifies the signature. Only after that is
   the content deserialized, so the serializer never sees unauthenticated input.
 
-### 5.5 Padding (optional)
+### 6.5 Padding (optional)
 
 `SealOptions.Padding = MessagePadding.Padme` pads `inner` to the [Padmé](https://lbarman.ch/blog/padme/) length,
 so the size leaks at most about 12% more information than the size bucket. The default is `None`. Text messages
 are small, so the cost of padding is negligible for them. Images already vary widely in size.
 
-### 5.6 Overhead
+### 6.6 Overhead
 
 For suite 1, a message is 35 bytes of header + 120 bytes of fixed inner fields + 6 bytes of body framing + 16 bytes
 of tag = **177 bytes** more than the serialized content, plus 4 bytes per attachment. A short text message is
 about 200 bytes before base64.
 
-## 6. Serialization and attachments
+## 7. Serialization and attachments
 
 ```csharp
 public interface IMessageSerializer<T>
@@ -191,7 +309,7 @@ public interface IMessageSerializer<T>
 - A custom serializer (MessagePack, protobuf, …) implements the interface and calls `attachments.Add` / `attachments[i]` itself.
 - Compression is a **non-goal**. Images are already compressed, and compressing before encrypting can leak content through the message size.
 
-## 7. Public API (skeleton)
+## 8. Public API (skeleton)
 
 ```csharp
 // Program.cs
@@ -220,23 +338,24 @@ OpenedMessage<ChatMessage> opened = await messenger.OpenAsync(bytes, AppJson.Def
 
 | Type | Role |
 | --- | --- |
-| `ISecureMessenger` / `SecureMessenger` | Entry point: create and import identities, seal and open messages. |
+| `ISecureMessenger` / `SecureMessenger` | Entry point: create identities, seal and open messages. |
 | `CipherSuite` | Suite ID and name; `IsSupportedAsync(subtle)` probes the browser. |
-| `PrivateIdentity` | The four `CryptoKey`s, with `PublicIdentity` and `ExportAsync()`; `IDisposable`. |
+| `PrivateIdentity` | The four `CryptoKey`s and their `PublicIdentity`; `IDisposable`. |
 | `PublicIdentity` | Plain data: `Suite`, `Fingerprint`, `ToBytes()`, `ToString()`, `Parse()`, equality. |
-| `PrivateIdentityData` | Exported private keys for an `IIdentityStore`. |
+| `IIdentityProtector`, `PinProtectedIdentity`, `PasswordProtectedIdentity`, `IdentityProtectionOptions` | Wrapping identities with a PIN and device key, or a password (section 5). |
+| `IDeviceKeyStore`, `IndexedDbDeviceKeyStore` | Where device keys live; IndexedDB by default. |
 | `SafetyNumber` | `Compute(a, b)` → 60-digit string. |
 | `SealedMessage` | `Data`, `MessageId`, `Suite`; base64url helpers. |
 | `OpenedMessage<T>` | `Message`, `Sender`, `MessageId`, `SentAt`. |
 | `IMessageSerializer<T>`, `JsonMessageSerializer<T>`, `Attachment`, `AttachmentCollection` | Serialization. |
 | `ISenderResolver` | Looks up a sender's `PublicIdentity` by fingerprint (the app's contact list). |
-| `IIdentityStore` | App-implemented persistence for `PrivateIdentityData`. |
+| `IIdentityStore` | App-implemented storage for `PinProtectedIdentity` blobs on the device. |
 | `SecureMessagingOptions`, `SealOptions`, `MessagePadding` | `MaxMessageSize` (default 20 MiB), `TimeProvider`, padding. |
-| `SecureMessagingException` and derived types | Errors (section 8). |
+| `SecureMessagingException` and derived types | Errors (section 9). |
 
 The members are `Task`-based because every operation goes through Web Crypto. Methods are generic over the message type `T`.
 
-## 8. Errors
+## 9. Errors
 
 All derive from `SecureMessagingException : CryptographicException`:
 
@@ -246,36 +365,44 @@ All derive from `SecureMessagingException : CryptographicException`:
 | `UnsupportedSuiteException` | Unknown suite ID, suites of the two identities differ, or the browser lacks the suite's algorithms. |
 | `MessageAuthenticationException` | AES-GCM decryption fails, or the signature doesn't verify. These are deliberately not told apart. |
 | `UnknownSenderException` | The resolver returns no identity for the sender's fingerprint. |
+| `IncorrectPinException` | The PIN is wrong (or the blob was changed). Has `RemainingAttempts`. |
+| `PinAttemptsExceededException` | Too many wrong PINs: the device key was deleted. Restore from the password backup. |
+| `DeviceKeyNotFoundException` | The PIN blob's device key isn't on this device: another device's blob, or forgotten. |
+| `IncorrectPasswordException` | The password is wrong (or the backup was changed). |
 
 Errors from the serializer, such as a `JsonException`, are passed through unchanged. They can only happen after
 the message has been authenticated.
 
-## 9. Size and memory
+## 10. Size and memory
 
 The 20 MiB cap is checked before any work is done, on both sealing and opening. At the cap, opening a message holds
 roughly four copies of it at once: the sealed bytes, the copy in JavaScript, the decrypted result in JavaScript, and
 the decrypted bytes back in .NET. That's about 80 MB peak, which is acceptable for photos. Video and large files would
 need a chunked (STREAM-style) format instead. That can come later as a new version byte, without changing the API.
 
-## 10. Testing
+## 11. Testing
 
 - **Unit tests** (no browser): encoding and parsing of every format, all rejection paths (truncation, bad
   flags, trailing non-zero padding, size cap), safety number rendering, attachment converter, Padmé lengths.
 - **Browser tests** (in the existing Playwright app): seal/open round trips for both suites, text and a 20 MB
   attachment, tampering of every header and body byte range, wrong recipient, wrong sender, suite mismatch,
-  re-sealing to a third party failing verification, export/import of identities.
+  re-sealing to a third party failing verification. For key protection: PIN and password round trips, wrong PIN
+  and password, the attempt limit deleting the device key, a PIN blob failing on another device, tampering with
+  every blob field, and changing the PIN and password.
 - **Fixed test vectors**: an internal hook lets the ephemeral key, message ID and timestamp be injected, so tests
   can check against stored sealed messages. Those vectors are published in the repository so other implementations can check theirs.
 
-## 11. Milestones
+## 12. Milestones
 
 1. **Core**: suite 1, identities, `PublicIdentity` encoding, fingerprints and safety numbers, the seal/open format, `JsonMessageSerializer<T>`, errors, unit and browser tests.
 2. **Attachments**: `Attachment`, `AttachmentCollection` and the JSON converter, plus the 20 MB browser test.
-3. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites.
-4. **Polish and release**: Padmé padding, test vectors, a two-party chat demo in the sample app, README, and packing the new package in `release.yml` (it ships with BlazorCrypto's version).
+3. **Key protection**: `IIdentityProtector`, both blob formats, the IndexedDB device key store and its JS module, the attempt limit, tests.
+4. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites.
+5. **Polish and release**: Padmé padding, test vectors, a two-party chat demo in the sample app, README, and packing the new package in `release.yml` (it ships with BlazorCrypto's version).
 
-## 12. Open questions
+## 13. Open questions
 
-- **Group or multi-device messages**: sealing one message to several recipients by wrapping the content key once per recipient. That needs a new version; not in v1.
+- **Group messages, and reading sent messages on other devices**: sealing one message to several recipients (including the sender) by wrapping the content key once per recipient. That needs a new version; not in v1.
+- **Account recovery without the password**: a printed recovery key as a second way to unwrap the backup. Not in v1; a forgotten password means a new identity.
 - **Key rotation**: a signed statement from the old identity vouching for the new one would let contacts follow it automatically. Not in v1; the app can re-verify.
 - **Recipient hint**: v1 headers don't say who a message is for, which hides that from the relay but means an app with several identities has to try each one. A short, optional recipient hint could be a flag.

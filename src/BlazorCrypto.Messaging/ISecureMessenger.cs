@@ -15,13 +15,11 @@ public interface ISecureMessenger
 {
     /// <summary>Generates a new identity.</summary>
     /// <param name="suite">The cipher suite.</param>
-    /// <param name="extractable">Whether the private keys can later be exported, for example to persist them.</param>
+    /// <param name="extractable">
+    /// Whether the private keys can be wrapped. Pass <see langword="true"/> for a new user, so the identity can be
+    /// protected with a PIN and backed up with a password (see <see cref="Protection.IIdentityProtector"/>).
+    /// </param>
     Task<PrivateIdentity> CreateIdentityAsync(CipherSuite suite, bool extractable);
-
-    /// <summary>Imports an identity exported with <see cref="PrivateIdentity.ExportAsync"/>.</summary>
-    /// <param name="data">The exported data.</param>
-    /// <param name="extractable">Whether the imported keys can be exported again.</param>
-    Task<PrivateIdentity> ImportIdentityAsync(PrivateIdentityData data, bool extractable = false);
 
     /// <summary>Serializes, signs and encrypts <paramref name="message"/> for <paramref name="recipient"/>.</summary>
     /// <typeparam name="T">The message type.</typeparam>

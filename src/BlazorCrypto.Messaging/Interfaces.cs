@@ -9,16 +9,16 @@ public interface ISenderResolver
 }
 
 /// <summary>
-/// Persists private identities. Implemented by the app; the library ships no implementation.
-/// Persisting an identity requires it to be extractable.
+/// Stores PIN-protected identities on this device. Implemented by the app (local storage, IndexedDB, …); the
+/// blobs are useless without the PIN and this device's device key.
 /// </summary>
 public interface IIdentityStore
 {
     /// <summary>Saves an identity under a name, replacing any identity already saved under it.</summary>
-    ValueTask SaveAsync(string name, PrivateIdentityData identity);
+    ValueTask SaveAsync(string name, Protection.PinProtectedIdentity identity);
 
     /// <summary>Loads the identity saved under a name, or returns <see langword="null"/>.</summary>
-    ValueTask<PrivateIdentityData?> LoadAsync(string name);
+    ValueTask<Protection.PinProtectedIdentity?> LoadAsync(string name);
 
     /// <summary>Deletes the identity saved under a name, if any.</summary>
     ValueTask DeleteAsync(string name);
