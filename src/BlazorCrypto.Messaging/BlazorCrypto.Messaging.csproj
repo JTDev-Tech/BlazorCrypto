@@ -4,6 +4,9 @@
        Design: docs/messaging-design.md. It ships with BlazorCrypto's version: release.yml packs both. -->
   <PropertyGroup>
     <RootNamespace>BlazorCrypto.Messaging</RootNamespace>
+    <!-- Multi-targets; clearing TargetFramework (set in Directory.Build.props) makes this a multi-target build. -->
+    <TargetFrameworks>$(SupportedTargetFrameworks)</TargetFrameworks>
+    <TargetFramework></TargetFramework>
     <!-- Razor SDK: the IndexedDB device key store ships a JS module in wwwroot. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Browser-only APIs ([JSImport]): Blazor WebAssembly apps don't target the browser platform, so marking the
@@ -16,7 +19,7 @@
     <!-- NuGet package -->
     <PackageId>BlazorCrypto.Messaging</PackageId>
     <Version>0.1.0</Version>
-    <Description>End-to-end encrypted messages between two parties for Blazor WebAssembly, built on BlazorCrypto and the browser Web Crypto API.</Description>
+    <Description>End-to-end encrypted messages between two parties for Blazor WebAssembly on .NET 10 and .NET 11, built on BlazorCrypto and the browser Web Crypto API.</Description>
     <PackageTags>blazor;webassembly;wasm;webcrypto;e2ee;end-to-end-encryption;messaging</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -32,6 +35,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\BlazorCrypto\BlazorCrypto.csproj" />
+  </ItemGroup>
+
+  <!-- On .NET 11, Microsoft.Extensions.Options is part of the base framework (Microsoft.NETCore.App), so only .NET 10 needs the package. -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
     <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.0" />
   </ItemGroup>
 

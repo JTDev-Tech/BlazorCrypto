@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -80,9 +81,17 @@ public sealed class BrowserTestAppFixture : IAsyncLifetime
         var project = Path.Combine(repo, "tests", "BlazorCrypto.BrowserTests.App", "BlazorCrypto.BrowserTests.App.csproj");
         var output = Path.Combine(AppContext.BaseDirectory, "test-app");
 
+        // This runner is built once per target framework; publish the app for the same one.
+        var framework = typeof(BrowserTestAppFixture).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+            .Single(a => a.Key == "TargetFramework").Value!;
+
+        // dotnet test can run both frameworks at once, and two publishes of one project would race on its restore
+        // output, so publishes take turns through a lock file next to the project.
+        using var publishLock = await AcquireLockAsync(Path.Combine(Path.GetDirectoryName(project)!, "obj", "publish.lock"));
+
         var start = new ProcessStartInfo("dotnet")
         {
-            ArgumentList = { "publish", project, "-c", "Release", "-o", output, "--nologo" },
+            ArgumentList = { "publish", project, "-c", "Release", "-f", framework, "-o", output, "--nologo" },
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             UseShellExecute = false,
@@ -97,6 +106,23 @@ public sealed class BrowserTestAppFixture : IAsyncLifetime
         }
 
         return Path.Combine(output, "wwwroot");
+    }
+
+    private static async Task<FileStream> AcquireLockAsync(string path)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var deadline = DateTime.UtcNow.AddMinutes(10);
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(500);
+            }
+        }
     }
 
     private static string FindRepositoryRoot()
