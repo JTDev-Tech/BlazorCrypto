@@ -40,7 +40,16 @@ public sealed class AttachmentCollection : IReadOnlyList<ReadOnlyMemory<byte>>
 
     /// <summary>Adds an attachment's bytes and returns its index, which the serializer writes in the content.</summary>
     /// <exception cref="InvalidOperationException">The message already has the maximum of 65,535 attachments.</exception>
-    public int Add(ReadOnlyMemory<byte> data) => throw new NotImplementedException();
+    public int Add(ReadOnlyMemory<byte> data)
+    {
+        if (items.Count == Internal.MessageFormat.MaxAttachments)
+        {
+            throw new InvalidOperationException($"A message can have at most {Internal.MessageFormat.MaxAttachments} attachments.");
+        }
+
+        items.Add(data);
+        return items.Count - 1;
+    }
 
     /// <inheritdoc/>
     public IEnumerator<ReadOnlyMemory<byte>> GetEnumerator() => items.GetEnumerator();

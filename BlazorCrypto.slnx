@@ -9,6 +9,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/BlazorCrypto.BrowserTests.App/BlazorCrypto.BrowserTests.App.csproj" />
     <Project Path="tests/BlazorCrypto.BrowserTests/BlazorCrypto.BrowserTests.csproj" />
+    <Project Path="tests/BlazorCrypto.Messaging.Tests/BlazorCrypto.Messaging.Tests.csproj" />
     <Project Path="tests/BlazorCrypto.Tests/BlazorCrypto.Tests.csproj" />
   </Folder>
 </Solution>

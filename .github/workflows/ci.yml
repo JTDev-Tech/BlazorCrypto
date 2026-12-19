@@ -26,7 +26,9 @@ jobs:
         run: dotnet build -c Release --no-restore
 
       - name: Unit tests
-        run: dotnet test --project tests/BlazorCrypto.Tests -c Release --no-build
+        run: |
+          dotnet test --project tests/BlazorCrypto.Tests -c Release --no-build
+          dotnet test --project tests/BlazorCrypto.Messaging.Tests -c Release --no-build
 
       - name: Install Chromium
         run: pwsh tests/BlazorCrypto.BrowserTests/bin/Release/net10.0/playwright.ps1 install --with-deps chromium

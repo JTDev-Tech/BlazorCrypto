@@ -161,7 +161,7 @@ This library works in Blazor WebAssembly only. It does not work in Blazor Server
 | Path | |
 | --- | --- |
 | `src/BlazorCrypto` | The library (Razor class library; the JS shim is `wwwroot/blazorcrypto.js`). |
-| `src/BlazorCrypto.Messaging` | Planned end-to-end encrypted messaging library: API skeleton only, not packed yet. Design: [`docs/messaging-design.md`](docs/messaging-design.md). |
+| `src/BlazorCrypto.Messaging` | End-to-end encrypted messaging library, in progress: sealing and opening messages works (milestone 1); key protection, P-256 and the release are still to come, so it isn't packed yet. Design: [`docs/messaging-design.md`](docs/messaging-design.md). |
 | `samples/BlazorCrypto.Sample` | Demo app. Run with `dotnet run --project samples/BlazorCrypto.Sample`. |
 | `tests/BlazorCrypto.Tests` | Unit tests for everything that does not need a browser. |
 | `tests/BlazorCrypto.BrowserTests.App` | A WebAssembly app with in-browser tests against real Web Crypto, including known-answer tests from the RFCs. |
@@ -175,6 +175,7 @@ dotnet build
 
 ```bash
 dotnet test --project tests/BlazorCrypto.Tests
+dotnet test --project tests/BlazorCrypto.Messaging.Tests
 ```
 
 The browser tests need Chromium. Install it once with Playwright:

@@ -1,7 +1,10 @@
 # BlazorCrypto.Messaging: design
 
-Status: **draft for review**. The public API exists as a compilable skeleton in
-[`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging); nothing is implemented yet.
+Status: **in progress**. Milestone 1 (section 12) is implemented in
+[`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging): suite 1 identities, fingerprints, safety numbers
+and sealing and opening messages, with Padmé padding and the attachment section already in the format. The rest of
+the public API (key protection, suite 2, the JSON attachment converter) is still a skeleton that throws
+`NotImplementedException`.
 
 ## 1. Goal
 
@@ -382,7 +385,9 @@ the message has been authenticated.
 
 ## 10. Size and memory
 
-The 20 MiB cap is checked before any work is done, on both sealing and opening. At the cap, opening a message holds
+The 20 MiB cap is checked before any cryptographic work is done, on both sealing and opening. When sealing, the
+serializer writes into a buffer that refuses to grow past the cap, so an oversized message is rejected while it is
+being serialized, not after it has been written out in full. At the cap, opening a message holds
 roughly four copies of it at once: the sealed bytes, the copy in JavaScript, the decrypted result in JavaScript, and
 the decrypted bytes back in .NET. That's about 80 MB peak, which is acceptable for photos. Video and large files would
 need a chunked (STREAM-style) format instead. That can come later as a new version byte, without changing the API.
@@ -401,7 +406,7 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 
 ## 12. Milestones
 
-1. **Core**: suite 1, identities, `PublicIdentity` encoding, fingerprints and safety numbers, the seal/open format, `JsonMessageSerializer<T>`, errors, unit and browser tests.
+1. **Core**: suite 1, identities, `PublicIdentity` encoding, fingerprints and safety numbers, the seal/open format, `JsonMessageSerializer<T>`, errors, unit and browser tests. **Done.** Padmé padding and `CipherSuite.IsSupportedAsync` for suite 1 came with it, since both were small.
 2. **Attachments**: `Attachment`, `AttachmentCollection` and the JSON converter, plus the 20 MB browser test.
 3. **Key protection**: `IIdentityProtector`, both blob formats, the IndexedDB device key store and its JS module, the attempt limit, tests.
 4. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites.
