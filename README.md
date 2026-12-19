@@ -8,10 +8,18 @@ The browser's [Web Crypto API](https://www.w3.org/TR/WebCryptoAPI/) for **Blazor
 - One strongly typed class per Web Crypto parameter dictionary (`AesGcmParams`, `RsaHashedKeyGenParams`, `Pbkdf2Params`, …).
 - Trimming and AOT compatible. Targets .NET 10.
 
+A companion package, **[BlazorCrypto.Messaging](src/BlazorCrypto.Messaging/README.md)**, builds end-to-end encrypted messaging between two parties on top of it: your own C# objects, from a line of text to a full-size photo, sealed to the recipient and signed by the sender, with identities kept behind a PIN on the device and a password backup for other devices.
+
 ## Install
 
 ```bash
 dotnet add package BlazorCrypto
+```
+
+For end-to-end encrypted messaging (it brings in BlazorCrypto):
+
+```bash
+dotnet add package BlazorCrypto.Messaging
 ```
 
 ## Set up
@@ -163,10 +171,12 @@ This library works in Blazor WebAssembly only. It does not work in Blazor Server
 | Path | |
 | --- | --- |
 | `src/BlazorCrypto` | The library (Razor class library; the JS shim is `wwwroot/blazorcrypto.js`). |
-| `src/BlazorCrypto.Messaging` | End-to-end encrypted messaging library, in progress: sealing and opening messages, attachments, and protecting keys with a PIN or a password work in both cipher suites, X25519/Ed25519 and P-256 (milestones 1 to 4); the release is still to come, so it isn't packed yet. Design: [`docs/messaging-design.md`](docs/messaging-design.md). |
-| `samples/BlazorCrypto.Sample` | Demo app. Run with `dotnet run --project samples/BlazorCrypto.Sample`. |
+| `src/BlazorCrypto.Messaging` | End-to-end encrypted messaging library ([README](src/BlazorCrypto.Messaging/README.md), design: [`docs/messaging-design.md`](docs/messaging-design.md)). |
+| `docs/test-vectors` | Fixed test vectors for the messaging format, and `generate.py`, the separate Python implementation that makes them. |
+| `samples/BlazorCrypto.Sample` | Demo app, with Web Crypto demos and a two-party encrypted chat at `/chat`. Run with `dotnet run --project samples/BlazorCrypto.Sample`. |
 | `tests/BlazorCrypto.Tests` | Unit tests for everything that does not need a browser. |
-| `tests/BlazorCrypto.BrowserTests.App` | A WebAssembly app with in-browser tests against real Web Crypto, including known-answer tests from the RFCs. |
+| `tests/BlazorCrypto.Messaging.Tests` | Unit tests for the messaging formats. |
+| `tests/BlazorCrypto.BrowserTests.App` | A WebAssembly app with in-browser tests against real Web Crypto, including known-answer tests from the RFCs and the messaging test vectors. |
 | `tests/BlazorCrypto.BrowserTests` | Publishes that app, serves it and runs it in headless Chromium with Playwright. |
 
 ## Building and testing
@@ -194,7 +204,7 @@ dotnet test --project tests/BlazorCrypto.BrowserTests
 
 ## Releasing
 
-Publishing a GitHub release runs [`release.yml`](.github/workflows/release.yml), which builds and tests, packs with the release tag as the version (`v1.2.0`, `1.2.0` or `1.3.0-beta.1`), attaches the packages to the release and pushes them to nuget.org with [trusted publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored.
+Publishing a GitHub release runs [`release.yml`](.github/workflows/release.yml), which builds and tests, packs both packages (BlazorCrypto and BlazorCrypto.Messaging) with the release tag as the version (`v1.2.0`, `1.2.0` or `1.3.0-beta.1`), attaches the packages to the release and pushes them to nuget.org with [trusted publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored.
 
 One-time setup:
 

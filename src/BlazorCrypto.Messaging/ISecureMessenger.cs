@@ -66,4 +66,12 @@ public interface ISecureMessenger
     /// <param name="recipient">Your identity.</param>
     /// <param name="senders">Finds the sender's identity from its fingerprint.</param>
     Task<OpenedMessage<T>> OpenAsync<T>(ReadOnlyMemory<byte> sealedMessage, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity recipient, ISenderResolver senders);
+
+    /// <summary>Opens a message that must come from <paramref name="expectedSender"/> and deserializes it with System.Text.Json.</summary>
+    /// <typeparam name="T">The message type.</typeparam>
+    /// <param name="sealedMessage">The sealed bytes.</param>
+    /// <param name="jsonTypeInfo">The source-generated JSON metadata for <typeparamref name="T"/>.</param>
+    /// <param name="recipient">Your identity.</param>
+    /// <param name="expectedSender">The only sender accepted; any other throws <see cref="UnknownSenderException"/>.</param>
+    Task<OpenedMessage<T>> OpenAsync<T>(ReadOnlyMemory<byte> sealedMessage, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity recipient, PublicIdentity expectedSender);
 }

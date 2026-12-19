@@ -1,0 +1,118 @@
+{
+  "description": "Fixed test vectors for BlazorCrypto.Messaging v1 (docs/messaging-design.md). Messages are sealed by the sender to the recipient. Byte strings are hex, except publicIdentity and blob, which are base64url without padding as the library writes them. Ed25519 and these RFC 6979 ECDSA signatures are deterministic; Web Crypto's ECDSA is not, so a P-256 message sealed in a browser differs from these in its signature and ciphertext.",
+  "generator": "docs/test-vectors/generate.py",
+  "suites": [
+    {
+      "suite": "X25519Ed25519",
+      "suiteId": 1,
+      "sender": {
+        "publicIdentity": "AQEinW37bDLi79JBpSk6ebU1TdskjSUkpWY59Gc92s8BadoF5IaQnTH-NyFA67K0-K6C8sLB3IKKr0RG3qvKuaQ1",
+        "fingerprint": "dad5270a5331dc7f7fc36896104919036743a4b25e7e4a22dd5c5cdf58967c8f",
+        "signingPrivateKeyPkcs8": "302e020100300506032b657004220420068aee52f7231db10b77f9a670f445f738a5da88f23163838c138f37800fd5d9",
+        "agreementPrivateKeyPkcs8": "302e020100300506032b656e04220420a994d23378f9e8463b4a2471b60a19402a9dea0c057176a44039e1f69007d4f7"
+      },
+      "recipient": {
+        "publicIdentity": "AQGBlo1yKtUVzTJRCjV8ckf-JGB8Jx6FTguEIQqS1-H94AZcpbUX60lYxvtI9th3mkzkJIetY-WgHpiv4I2yYic9",
+        "fingerprint": "3583e4a223a43a141e9991ac2539601f3a30225432f33f1756f62a84b5295beb",
+        "signingPrivateKeyPkcs8": "302e020100300506032b65700422042055b0ba72f0b2b35050eaaed97ad9f539883217540b07f5cf464282b17fb8a0c4",
+        "agreementPrivateKeyPkcs8": "302e020100300506032b656e04220420a962b852f5a1573467e97a744a5edbe1904c7ba9b6dd7ee2ff55214d1df57cc5"
+      },
+      "safetyNumber": "32673 41235 77760 45422 68410 61411 73237 20204 43873 86102 56520 11683",
+      "messages": [
+        {
+          "name": "text",
+          "content": "48656c6c6f2c20426f622120f09f918b",
+          "attachments": [],
+          "padding": "None",
+          "messageId": "88341138b54a27ef2816348f593db0e9",
+          "sentAt": 1766000000000,
+          "ephemeralPublicKey": "3a5a709ce29814738eb82c155ccd2be2ba990a59bc4910ffffa6fde4cfb88a7f",
+          "ephemeralPrivateKeyPkcs8": "302e020100300506032b656e04220420211957252ef2a40f447618db31c484c76b1c6299b2778909d08de248047c5b59",
+          "sealed": "0101003a5a709ce29814738eb82c155ccd2be2ba990a59bc4910ffffa6fde4cfb88a7fed19c1d7c0a6965d9fd5d80d0fa6d34fc1cee27f81cc8778b35d82002efcf360f9970f634f8a6a72516754c1bbf08eb13d5d4d36414eb509fc08e4f773a02a8316ca3e1e024926df40bf5289a0f1097dffd899adaab9d04f762896f3bc5d821c204b127ea2d3d55fa944c26e7b4383b29d21f2f7e4e028e60ae5d232ae46713c382cb7d74731ec9454544e980272b677c1add212625643c22a8918cc08fd"
+        },
+        {
+          "name": "attachment-padme",
+          "content": "7b2263617074696f6e223a22612074696e7920696d616765227d",
+          "attachments": [
+            "1f19f659469264b79500549ffa1711981fa86a360dbca289ff1a34f196b82b091f19f659469264b79500549ffa1711981fa86a360dbca289ff1a34f196b82b091f19f659469264b79500549ffa1711981fa86a360dbca289ff1a34f196b82b091f19f659469264b79500549ffa1711981fa86a360dbca289ff1a34f196b82b09",
+            ""
+          ],
+          "padding": "Padme",
+          "messageId": "c049183cd9c2ad694e7fbab28328ad28",
+          "sentAt": 1766000123456,
+          "ephemeralPublicKey": "25f7899a4e36ff3fa642f40fe16bab9f7d21dc11e3ce7b34c1082f7200bcec7b",
+          "ephemeralPrivateKeyPkcs8": "302e020100300506032b656e0422042012ebac70ed48fc28ba3c6584fb360f203332fcdddbcb7e46cfaac63b6605e0d6",
+          "sealed": "01010025f7899a4e36ff3fa642f40fe16bab9f7d21dc11e3ce7b34c1082f7200bcec7b1ac262a581a97dd6b67d1ea52d5d5aea886181d332a3596810b79907c07019f8ddc0fa9e300b7d5af7737aab56053f8624904ac885ce838c778eecba80eecee7b318e495711cdeffabbbdc98150897f4f73074f01e51b308b4842ea676ee29f97c6f51b29dd76321d41f1fa9984996961ad6a98292b8aadeb9a9605bd9537b6c7f12957429857a6fb787b41639d0cb409d3edcdbb0364d32da8166b50ff6bd948dfa08270f055d998b4105520cdabc604735aff570b46c7f1191ce460e0900450dedb81470313188d1691b0f79e73dd9e0c6af7f925fc7b961205282159954ddb0a0c5c0da3c8bb98ead457fb6b6a1970f4f9eeec0b590630149841d56a5c4b0680ec7689e4ddd4561a9120debbf977b8165fa4e95128742bc69d3a8f283f8c3b9d6520cf97355040293fa84e9c34667"
+        }
+      ],
+      "passwordBackup": {
+        "password": "correct horse battery staple",
+        "iterations": 100000,
+        "blob": "AQIAQgEBIp1t-2wy4u_SQaUpOnm1NU3bJI0lJKVmOfRnPdrPAWnaBeSGkJ0x_jchQOuytPiugvLCwdyCiq9ERt6ryrmkNQEAAYag1Kr9iRxezxNyyhIV4KbWPFYXsHkFnZrFPTSmPwBAMUUKhaQraNZkYexUUOgKMQauaa1WKrlYg2-d_cbiOYGO9vHYg2o2tdIn2RIacGYirttTricNaDr9cWJiamDAWVAkAN4QojdJk_N6lgBA3qlUIvDoHoma9aAGWvKEytar6pMZcVDOIGWQqJHLtIJJE-VpYJJ4D1yHzuBtdhxiuW9mMeAd5RK_eDJEetuAxw"
+      },
+      "pinProtected": {
+        "pin": "246810",
+        "iterations": 100000,
+        "deviceKeyId": "be5b0ea527404ad33fdc0b32d4fed6f6",
+        "deviceKey": "c2dbd6879369201050bded483d970d139d60126dd9c659dbdd5b39a869923921",
+        "blob": "AQEAQgEBIp1t-2wy4u_SQaUpOnm1NU3bJI0lJKVmOfRnPdrPAWnaBeSGkJ0x_jchQOuytPiugvLCwdyCiq9ERt6ryrmkNb5bDqUnQErTP9wLMtT-1vYAAYagUDxc4EmifZ987OGTSh3jagvY5KEDVo3kuD9eiXkBX-0XdFNkt0jN30KY78lzEEE3x3scgDQBn5q9I3lIHbCIlI-sSshyD-XGLxVcSpFb94xYs8DCXDqu0ss5TS6zIzltxWe4sHI3tggm_EKDjEkEUcmBCm08DwQY2D2ggzo9gDzAL925Nm_YtllqeMXnNdfu-GiIjWYACCDaeTHznFwi-mFE2Z2weKILSMidu5OGU2pN-fxkEI8qXvUgISqjw9dI8mRYs9Mf9h4"
+      }
+    },
+    {
+      "suite": "P256",
+      "suiteId": 2,
+      "sender": {
+        "publicIdentity": "AQIE7SDhfQQBKtDgDGTxKF3P5K3Qe3ZN_F0U-M6WjwQbFYVXNvlgABoJaaJjkuR-tyPAWQQs0hKdHwn7Yh8F-cp3_ATxpw1U6OmkRpp9qJWxx8oy8tlw90s1fbqBscRHNP_oplCHUhb4at7JBW3jtYMdoaOXxNkaxjQ8qj7Frb3zE0qs",
+        "fingerprint": "6d2234a9d4229e22bc13627686a04a6b1c2e37fd7638cc0b2fd901dea75ff146",
+        "signingPrivateKeyPkcs8": "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420f253fd41b5d7f627a17ba0a34940edd553cba5ac71895c722a7a913955a0a92ba14403420004ed20e17d04012ad0e00c64f1285dcfe4add07b764dfc5d14f8ce968f041b15855736f960001a0969a26392e47eb723c059042cd2129d1f09fb621f05f9ca77fc",
+        "agreementPrivateKeyPkcs8": "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420560e6eff570ceba6dd9911c2b25ac7894fa9749c2965d89a784eba5619263dc7a14403420004f1a70d54e8e9a4469a7da895b1c7ca32f2d970f74b357dba81b1c44734ffe8a650875216f86adec9056de3b5831da1a397c4d91ac6343caa3ec5adbdf3134aac"
+      },
+      "recipient": {
+        "publicIdentity": "AQIEKvyZK4fX88MvztdmEKb3W7YRq9MQXsdWeluGygVWcPemn_GKbFZwJ-xef24BSwvSKzSWRiQ8umc8ErgS0jylbgQcUolex_og9GAXNeAtMTclAgkgZOpQOIUm9mPuX-Zl0NL5zfji72JO9W8vKNpJBBtCiBTrN_alumabe7zBBWSt",
+        "fingerprint": "d659ca9a25b5aa6668c59cb261bd954ca421877fee204ff48a9c64ffbf139f84",
+        "signingPrivateKeyPkcs8": "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420ea11049f144bca73dc49da9acd5d598c224e0d46c5f473ab610177a1005241eaa144034200042afc992b87d7f3c32fced76610a6f75bb611abd3105ec7567a5b86ca055670f7a69ff18a6c567027ec5e7f6e014b0bd22b349646243cba673c12b812d23ca56e",
+        "agreementPrivateKeyPkcs8": "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104207d9435bc69d6dc4cbb5923f7c62f42e64e2e3bf861304bb336f8f4307f8c50e0a144034200041c52895ec7fa20f4601735e02d31372502092064ea50388526f663ee5fe665d0d2f9cdf8e2ef624ef56f2f28da49041b428814eb37f6a5ba669b7bbcc10564ad"
+      },
+      "safetyNumber": "35091 79024 92317 41453 12538 78714 72949 17881 62742 95140 95558 54416",
+      "messages": [
+        {
+          "name": "text",
+          "content": "48656c6c6f2c20426f622120f09f918b",
+          "attachments": [],
+          "padding": "None",
+          "messageId": "e37ea010429ec0b4534276ee83c5795a",
+          "sentAt": 1766000000000,
+          "ephemeralPublicKey": "04fd31fe4fb85df605c945c61a707f3cf08cbd9dc9f97bd32bbf912c3501a54ed0835cad17d9823294a3fab9185f48a482a954f0a7c6c05a6794fbc9ab2cdef415",
+          "ephemeralPrivateKeyPkcs8": "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104200d2e2b8708e59eb2db1105e8b100e75bb8138e36328d0a531afdb87010de6691a14403420004fd31fe4fb85df605c945c61a707f3cf08cbd9dc9f97bd32bbf912c3501a54ed0835cad17d9823294a3fab9185f48a482a954f0a7c6c05a6794fbc9ab2cdef415",
+          "sealed": "01020004fd31fe4fb85df605c945c61a707f3cf08cbd9dc9f97bd32bbf912c3501a54ed0835cad17d9823294a3fab9185f48a482a954f0a7c6c05a6794fbc9ab2cdef415ad82ffaf9178edb132b7ba315910c85d414c01b259098f3179e6cbeb7fe8c092d65de9bc1db0ab2f177e4ee9057757d7cb230d66a615dd73f153ec7216b6e311d5c1dbd011dd5e0867335343b7065952f48aa16afe627b3f63c4a17b6146d942708350b5f05f81d77ff84b0ff4caa227bf7e3470297d9d42f18209c53cc53372269b73bc2efdb52b3b7dd5218d558e0a3f352e43aaf9bdde93d220ffae7e"
+        },
+        {
+          "name": "attachment-padme",
+          "content": "7b2263617074696f6e223a22612074696e7920696d616765227d",
+          "attachments": [
+            "368313c9961e41b4f1aa16188bf5f3ef112e41a6646e33450fe0652821a27203368313c9961e41b4f1aa16188bf5f3ef112e41a6646e33450fe0652821a27203368313c9961e41b4f1aa16188bf5f3ef112e41a6646e33450fe0652821a27203368313c9961e41b4f1aa16188bf5f3ef112e41a6646e33450fe0652821a27203",
+            ""
+          ],
+          "padding": "Padme",
+          "messageId": "cb2c0e3b653203cba4d2818ce9cdac8c",
+          "sentAt": 1766000123456,
+          "ephemeralPublicKey": "04681e9dc4e046f7ec74ce22c4e715acb99bb0dfe5ecdf019e6248ad9815971e4306431496e458cddf8338be255d3bf6165434fad9264e2f6bc1bf63e76aeab413",
+          "ephemeralPrivateKeyPkcs8": "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420cd68c76c9c986d528576fd1b5ac13f7a1c9b58db780cbd5ed54ecb85e1312d14a14403420004681e9dc4e046f7ec74ce22c4e715acb99bb0dfe5ecdf019e6248ad9815971e4306431496e458cddf8338be255d3bf6165434fad9264e2f6bc1bf63e76aeab413",
+          "sealed": "01020004681e9dc4e046f7ec74ce22c4e715acb99bb0dfe5ecdf019e6248ad9815971e4306431496e458cddf8338be255d3bf6165434fad9264e2f6bc1bf63e76aeab413e39d79956b92e375f88e5034af06f32b8c3593f89b31e2a3b95882b7af7241cd8725361e55ed96edb016d8bdb1f3b3ec32a25509e6560d2a27643595855eb0d5163f3824db2906be64de92d7498e1532ea7a15706550c440006b279976477c9913859c9eb450d2699cc60e9a50494fbeaaeceb83937c80e9749e045a41e47646dd101316dcf0051d1c657ddbff9261a5ffaf05b5fc800f6ccdee47c81db827043ed14e0d7b18ba3d66e2c4cb6e0eb4f161697693c2a1b901fc488bb3554367f4eb1be1c8d0a7073d38237c24703ff2b119eead37a1cd72d763467e82c0173efe240da04874696df555d22bcbc936dc3533b007b302571a4e372c9a37b836beaf094d001c84a20a10dceffd91e856977fb4d47cd77331c4c6b2ef29de1f1066877b69f803a99694fd08c85e22a4521e3c"
+        }
+      ],
+      "passwordBackup": {
+        "password": "correct horse battery staple",
+        "iterations": 100000,
+        "blob": "AQIAhAECBO0g4X0EASrQ4Axk8Shdz-St0Ht2TfxdFPjOlo8EGxWFVzb5YAAaCWmiY5LkfrcjwFkELNISnR8J-2IfBfnKd_wE8acNVOjppEaafaiVscfKMvLZcPdLNX26gbHERzT_6KZQh1IW-GreyQVt47WDHaGjl8TZGsY0PKo-xa298xNKrAEAAYagJ8fNoBo7yUO2S7LFLjwomYFzBc0xbOOTFVjdywCaXSz9gH8_5sYE5nGNTELmOc1ArNA5Tpn3jsj67oEGBpdCQM68Oj6lIcF8hUFru8T4dJNQ7_xX8DelIHxH-WW9EbHME0lIXIwzw-59fNvt7nLfg-o5HFRkR50MHtIYIkw3BawCp3Cr44UdoWlxHePmlsfsajzUEi6wJubJYLXSPePOZ5VsiA0PFei8MsrjguflShaCDpxGYGrFt_FTIYSzSJ-tkoaqngCa9ACdEnCLHfcvg898wAuDRoPKGESdjwMptOv0ZYjb4xxaQaw1kZAbAxT8xU15lF1p_X6mglMuFxeGsHB6Rx8q3JP3Ex-UVkT63zqEPhiX9FWHJZqLmRk6QiTrpRUR0q4B_R5Uf7QyVY1fBtJNlEJccq9_kFabsyFJR0R5X7n2PPol7qgmcIMnc2Etud3uYWJBtoUfdKnVqrmXhA"
+      },
+      "pinProtected": {
+        "pin": "246810",
+        "iterations": 100000,
+        "deviceKeyId": "ed7b94f226ea19ca0cd5fa9e1b37c556",
+        "deviceKey": "d4933adb589c9ca8fb1a3b952479d6a2efb0438d1a23f8743e5349e952217491",
+        "blob": "AQEAhAECBO0g4X0EASrQ4Axk8Shdz-St0Ht2TfxdFPjOlo8EGxWFVzb5YAAaCWmiY5LkfrcjwFkELNISnR8J-2IfBfnKd_wE8acNVOjppEaafaiVscfKMvLZcPdLNX26gbHERzT_6KZQh1IW-GreyQVt47WDHaGjl8TZGsY0PKo-xa298xNKrO17lPIm6hnKDNX6nhs3xVYAAYagVhbbaIf-CmB7T-ezuEmD1mZhVA4AsEs0T527r1NluGPmPyvm0iuuGgq6UIJzlcU2nZ6qTBLWCHJOr8OGI_OLLcyIpEr4d3XhcNngz6B0AihI9tAQIBnOQ7ukbhwRj0PeS1YTbX0p1VIqZws3uvABrsWnfL1Dm6m11MSrD_L5yydN6pqLppF-R6WUbpky6eNZYXCHUT8AYfCdhYRhxgi8XQgYe_jp2x8s5eyraFFEZdoNzfdc1R2Lmsk4OhYLv4tFEtV9BIOpc6jc6eVJD_cmQb89UU-GWAVosvp1lb8wbtLv0stGqNOproKgfsHLo6AwRK5gmtl7_QcUOl2h3wIbxTOrLzsq9HwSuN2ZdoTZ-jQ3u7-uydJpWtXi3yFJA7RZxY8hkdAD-AV2cy7aHUMIpY9Cyw_Q5-S9SU3IZRF63_rLG9312ukTy3zwTyOmbU0qoYxnXh0wYy-5Oxb7g5wdvikQMInRdBjLAPpcjgMgfo8Z6evFdQ6lAnyUwC4"
+      }
+    }
+  ]
+}
