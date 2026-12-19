@@ -4,6 +4,12 @@ namespace BlazorCrypto.Messaging.Serialization;
 /// Binary content inside a message, such as an image. Put it in your message type; the serializer stores the bytes
 /// in the message's attachment section rather than in the serialized content.
 /// </summary>
+/// <remarks>
+/// With <see cref="JsonMessageSerializer{T}"/>, an attachment is written as
+/// <c>{"$attachment": 0, "mediaType": "image/jpeg", "fileName": "cat.jpg"}</c> and its bytes go into the attachment
+/// section unencoded. In an opened message, <see cref="Data"/> points into the decrypted message: no copy is made.
+/// </remarks>
+[System.Text.Json.Serialization.JsonConverter(typeof(AttachmentJsonConverter))]
 public sealed class Attachment
 {
     /// <summary>Creates an attachment.</summary>

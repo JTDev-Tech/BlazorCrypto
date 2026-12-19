@@ -6,7 +6,7 @@ namespace BlazorCrypto.Messaging.Serialization;
 
 /// <summary>
 /// The default serializer: System.Text.Json with source-generated metadata, so it is trim and AOT safe.
-/// Writing <see cref="Attachment"/> values as references to the attachment section, rather than as base64, comes in milestone 2.
+/// <see cref="Attachment"/> values are written as references to the attachment section, not as base64.
 /// </summary>
 /// <typeparam name="T">The message type.</typeparam>
 public sealed class JsonMessageSerializer<T> : IMessageSerializer<T>
@@ -28,6 +28,7 @@ public sealed class JsonMessageSerializer<T> : IMessageSerializer<T>
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(attachments);
         JsonSerializerOptions options = JsonTypeInfo.Options;
+        using AttachmentContext.Scope scope = AttachmentContext.Enter(attachments);
         using var writer = new Utf8JsonWriter(output, new JsonWriterOptions
         {
             Encoder = options.Encoder,
@@ -42,6 +43,7 @@ public sealed class JsonMessageSerializer<T> : IMessageSerializer<T>
     public T Deserialize(ReadOnlySpan<byte> content, AttachmentCollection attachments)
     {
         ArgumentNullException.ThrowIfNull(attachments);
+        using AttachmentContext.Scope scope = AttachmentContext.Enter(attachments);
         return JsonSerializer.Deserialize(content, JsonTypeInfo)!;
     }
 }

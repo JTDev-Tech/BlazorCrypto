@@ -1,10 +1,9 @@
 # BlazorCrypto.Messaging: design
 
-Status: **in progress**. Milestone 1 (section 12) is implemented in
-[`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging): suite 1 identities, fingerprints, safety numbers
-and sealing and opening messages, with Padmé padding and the attachment section already in the format. The rest of
-the public API (key protection, suite 2, the JSON attachment converter) is still a skeleton that throws
-`NotImplementedException`.
+Status: **in progress**. Milestones 1 and 2 (section 12) are implemented in
+[`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging): suite 1 identities, fingerprints, safety numbers,
+sealing and opening messages with Padmé padding, and attachments with the JSON converter. The rest of the public API
+(key protection, suite 2) is still a skeleton that throws `NotImplementedException`.
 
 ## 1. Goal
 
@@ -315,7 +314,10 @@ public interface IMessageSerializer<T>
   plus an optional media type and file name. With JSON, a converter writes it as
   `{"$attachment": 0, "mediaType": "image/jpeg", "fileName": "cat.jpg"}`. The bytes go into the attachment
   section, so a 10 MB photo is 10 MB, not 13.3 MB of base64. The converter reaches the current `AttachmentCollection`
-  through an internal ambient context set for the duration of the (synchronous) serializer call.
+  through an internal ambient context set for the duration of the (synchronous) serializer call, so an `Attachment`
+  serialized outside a message throws `InvalidOperationException`. When reading, a missing, duplicate or out-of-range
+  index is a `JsonException`, and unknown properties are skipped so later versions can add some. An opened
+  attachment's bytes point into the decrypted message; nothing is copied.
 - A custom serializer (MessagePack, protobuf, …) implements the interface and calls `attachments.Add` / `attachments[i]` itself.
 - Compression is a **non-goal**. Images are already compressed, and compressing before encrypting can leak content through the message size.
 
@@ -407,7 +409,7 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 ## 12. Milestones
 
 1. **Core**: suite 1, identities, `PublicIdentity` encoding, fingerprints and safety numbers, the seal/open format, `JsonMessageSerializer<T>`, errors, unit and browser tests. **Done.** Padmé padding and `CipherSuite.IsSupportedAsync` for suite 1 came with it, since both were small.
-2. **Attachments**: `Attachment`, `AttachmentCollection` and the JSON converter, plus the 20 MB browser test.
+2. **Attachments**: `Attachment`, `AttachmentCollection` and the JSON converter, plus the 20 MB browser test. **Done.**
 3. **Key protection**: `IIdentityProtector`, both blob formats, the IndexedDB device key store and its JS module, the attempt limit, tests.
 4. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites.
 5. **Polish and release**: Padmé padding, test vectors, a two-party chat demo in the sample app, README, and packing the new package in `release.yml` (it ships with BlazorCrypto's version).
