@@ -7,12 +7,20 @@ namespace BlazorCrypto.Messaging;
 /// </summary>
 public sealed class PrivateIdentity : IDisposable
 {
-    private PrivateIdentity()
+    private readonly CryptoKey signingKey;
+    private readonly CryptoKey agreementKey;
+    private bool disposed;
+
+    internal PrivateIdentity(PublicIdentity publicIdentity, CryptoKey signingKey, CryptoKey agreementKey, bool extractable)
     {
+        PublicIdentity = publicIdentity;
+        this.signingKey = signingKey;
+        this.agreementKey = agreementKey;
+        Extractable = extractable;
     }
 
     /// <summary>The public half, to give to the other party.</summary>
-    public PublicIdentity PublicIdentity => throw new NotImplementedException();
+    public PublicIdentity PublicIdentity { get; }
 
     /// <summary>The identity's cipher suite.</summary>
     public CipherSuite Suite => PublicIdentity.Suite;
@@ -21,8 +29,38 @@ public sealed class PrivateIdentity : IDisposable
     /// Whether the private keys can be wrapped. <see cref="Protection.IIdentityProtector"/> needs this to create a
     /// PIN blob or a password backup.
     /// </summary>
-    public bool Extractable => throw new NotImplementedException();
+    public bool Extractable { get; }
+
+    /// <summary>The signing private key.</summary>
+    internal CryptoKey SigningKey
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return signingKey;
+        }
+    }
+
+    /// <summary>The agreement private key.</summary>
+    internal CryptoKey AgreementKey
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return agreementKey;
+        }
+    }
 
     /// <summary>Releases the browser key handles.</summary>
-    public void Dispose() => throw new NotImplementedException();
+    public void Dispose()
+    {
+        if (disposed)
+        {
+            return;
+        }
+
+        disposed = true;
+        signingKey.Dispose();
+        agreementKey.Dispose();
+    }
 }

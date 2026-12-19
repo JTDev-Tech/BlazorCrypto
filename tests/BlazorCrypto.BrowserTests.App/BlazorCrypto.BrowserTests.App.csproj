@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\BlazorCrypto\BlazorCrypto.csproj" />
+    <ProjectReference Include="..\..\src\BlazorCrypto.Messaging\BlazorCrypto.Messaging.csproj" />
   </ItemGroup>
 
 </Project>

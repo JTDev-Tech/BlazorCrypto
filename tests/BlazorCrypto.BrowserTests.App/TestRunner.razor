@@ -32,7 +32,9 @@ else
     protected override async Task OnInitializedAsync()
     {
         var list = new List<TestResult>();
-        foreach (var (name, test) in new WebCryptoTests(Crypto).All())
+        var tests = new WebCryptoTests(Crypto).All()
+            .Concat(new MessagingTests(Crypto).All().Select(t => ("messaging: " + t.Name, t.Test)));
+        foreach (var (name, test) in tests)
         {
             try
             {

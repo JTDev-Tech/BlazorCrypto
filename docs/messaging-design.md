@@ -1,7 +1,10 @@
 # BlazorCrypto.Messaging: design
 
-Status: **draft for review**. The public API exists as a compilable skeleton in
-[`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging); nothing is implemented yet.
+Status: **in progress**. Milestone 1 (section 12) is implemented in
+[`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging): suite 1 identities, fingerprints, safety numbers
+and sealing and opening messages, with Padmé padding and the attachment section already in the format. The rest of
+the public API (key protection, suite 2, the JSON attachment converter) is still a skeleton that throws
+`NotImplementedException`.
 
 ## 1. Goal
 
@@ -401,7 +404,7 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 
 ## 12. Milestones
 
-1. **Core**: suite 1, identities, `PublicIdentity` encoding, fingerprints and safety numbers, the seal/open format, `JsonMessageSerializer<T>`, errors, unit and browser tests.
+1. **Core**: suite 1, identities, `PublicIdentity` encoding, fingerprints and safety numbers, the seal/open format, `JsonMessageSerializer<T>`, errors, unit and browser tests. **Done.** Padmé padding and `CipherSuite.IsSupportedAsync` for suite 1 came with it, since both were small.
 2. **Attachments**: `Attachment`, `AttachmentCollection` and the JSON converter, plus the 20 MB browser test.
 3. **Key protection**: `IIdentityProtector`, both blob formats, the IndexedDB device key store and its JS module, the attempt limit, tests.
 4. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites.

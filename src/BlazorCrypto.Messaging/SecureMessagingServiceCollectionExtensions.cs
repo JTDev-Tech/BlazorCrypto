@@ -1,4 +1,5 @@
 using BlazorCrypto.Messaging;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -6,9 +7,7 @@ namespace Microsoft.Extensions.DependencyInjection;
 public static class SecureMessagingServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers <see cref="ISecureMessenger"/>, <see cref="BlazorCrypto.Messaging.Protection.IIdentityProtector"/> and
-    /// <see cref="BlazorCrypto.Messaging.Protection.IDeviceKeyStore"/> (IndexedDB) as singletons.
-    /// Also call <c>services.AddWebCrypto()</c>.
+    /// Registers <see cref="ISecureMessenger"/> as a singleton, and the options. Also call <c>services.AddWebCrypto()</c>.
     /// </summary>
     /// <param name="services">The service collection.</param>
     /// <param name="configure">Optional configuration of <see cref="SecureMessagingOptions"/>.</param>
@@ -17,6 +16,23 @@ public static class SecureMessagingServiceCollectionExtensions
     public static IServiceCollection AddSecureMessaging(
         this IServiceCollection services,
         Action<SecureMessagingOptions>? configure = null,
-        Action<BlazorCrypto.Messaging.Protection.IdentityProtectionOptions>? configureProtection = null) =>
-        throw new NotImplementedException();
+        Action<BlazorCrypto.Messaging.Protection.IdentityProtectionOptions>? configureProtection = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddOptions<SecureMessagingOptions>();
+        if (configure is not null)
+        {
+            services.Configure(configure);
+        }
+
+        services.AddOptions<BlazorCrypto.Messaging.Protection.IdentityProtectionOptions>();
+        if (configureProtection is not null)
+        {
+            services.Configure(configureProtection);
+        }
+
+        // IIdentityProtector and IDeviceKeyStore are registered here once key protection is implemented (milestone 3).
+        services.TryAddSingleton<ISecureMessenger, SecureMessenger>();
+        return services;
+    }
 }

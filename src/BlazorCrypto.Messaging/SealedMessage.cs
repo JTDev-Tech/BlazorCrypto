@@ -20,7 +20,7 @@ public sealed class SealedMessage
     public CipherSuite Suite { get; }
 
     /// <summary>The base64url encoding of <see cref="Data"/>.</summary>
-    public string ToBase64Url() => throw new NotImplementedException();
+    public string ToBase64Url() => System.Buffers.Text.Base64Url.EncodeToString(Data.Span);
 }
 
 /// <summary>A message that was opened and verified.</summary>
