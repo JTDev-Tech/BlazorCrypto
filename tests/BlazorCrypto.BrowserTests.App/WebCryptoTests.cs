@@ -41,6 +41,7 @@ internal sealed class WebCryptoTests(ICrypto crypto)
         yield return ("errors: InvalidAccessError, NotSupportedError, DataError", Errors);
         yield return ("errors: argument validation in C#", ArgumentValidation);
         yield return ("CryptoKey: disposed keys throw ObjectDisposedException", DisposedKey);
+        yield return ("CryptoKey: FromJSObject and ToJSObject", JSObjectRoundTrip);
     }
 
     private static byte[] Utf8(string text) => Encoding.UTF8.GetBytes(text);
@@ -489,4 +490,32 @@ internal sealed class WebCryptoTests(ICrypto crypto)
     }
 
     private static byte[] Base64UrlDecode(string value) => System.Buffers.Text.Base64Url.DecodeFromChars(value);
+
+    private async Task JSObjectRoundTrip()
+    {
+        using CryptoKey key = await Subtle.GenerateKeyAsync(AesKeyGenParams.AesGcm(256), false, KeyUsages.Encrypt | KeyUsages.Decrypt);
+        System.Runtime.InteropServices.JavaScript.JSObject handle = key.ToJSObject();
+
+        // Wrap the same JavaScript key again, as a store that loaded it from IndexedDB would. Not disposed here,
+        // because it shares the handle with `key`.
+        CryptoKey wrapped = CryptoKey.FromJSObject(handle);
+        Check.Equal(KeyType.Secret, wrapped.Type);
+        Check.Equal("AES-GCM", wrapped.Algorithm.Name);
+        Check.Equal(256, ((AesKeyAlgorithm)wrapped.Algorithm).Length);
+        Check.True(!wrapped.Extractable, "extractable");
+        Check.Equal(KeyUsages.Encrypt | KeyUsages.Decrypt, wrapped.Usages);
+
+        byte[] iv = new byte[12];
+        byte[] ciphertext = await Subtle.EncryptAsync(new AesGcmParams(iv), wrapped, Utf8("same key"));
+        Check.Equal("same key", Encoding.UTF8.GetString(await Subtle.DecryptAsync(new AesGcmParams(iv), key, ciphertext)));
+
+        // Any other object is refused, and not disposed.
+        var window = System.Runtime.InteropServices.JavaScript.JSHost.GlobalThis;
+        Check.Throws<ArgumentException>(() => CryptoKey.FromJSObject(window));
+        Check.True(!window.IsDisposed, "The refused object should not be disposed.");
+
+        CryptoKey disposed = await Subtle.GenerateKeyAsync(AesKeyGenParams.AesGcm(128), true, KeyUsages.Encrypt);
+        disposed.Dispose();
+        Check.Throws<ObjectDisposedException>(() => disposed.ToJSObject());
+    }
 }

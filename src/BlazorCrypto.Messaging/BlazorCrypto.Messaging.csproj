@@ -1,10 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
 
   <!-- End-to-end encrypted messages between two parties, built on BlazorCrypto.
-       Design: docs/messaging-design.md. Milestones 1 and 2 (seal/open, attachments) are implemented; key protection is still a skeleton. -->
+       Design: docs/messaging-design.md. Milestones 1 to 3 (seal/open, attachments, key protection) are implemented. -->
   <PropertyGroup>
     <RootNamespace>BlazorCrypto.Messaging</RootNamespace>
-    <!-- Razor SDK: the IndexedDB device key store will ship a JS module in wwwroot (milestone 3). -->
+    <!-- Razor SDK: the IndexedDB device key store ships a JS module in wwwroot. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Browser-only APIs ([JSImport]): Blazor WebAssembly apps don't target the browser platform, so marking the
+         assembly would warn in every app. The README says the library only works in Blazor WebAssembly. -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
     <IsTrimmable>true</IsTrimmable>
     <IsAotCompatible>true</IsAotCompatible>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

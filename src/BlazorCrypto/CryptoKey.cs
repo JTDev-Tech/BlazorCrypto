@@ -43,6 +43,42 @@ public sealed class CryptoKey : IDisposable
 
     internal JSObject Handle => handle ?? throw new ObjectDisposedException(nameof(CryptoKey));
 
+    /// <summary>
+    /// Wraps a JavaScript <c>CryptoKey</c> object obtained outside this library, for example one loaded from IndexedDB.
+    /// </summary>
+    /// <param name="key">The JavaScript <c>CryptoKey</c>. The new <see cref="CryptoKey"/> owns it: disposing the key disposes it.</param>
+    /// <exception cref="ArgumentException"><paramref name="key"/> is not a JavaScript <c>CryptoKey</c>.</exception>
+    /// <exception cref="InvalidOperationException"><see cref="Crypto.InitializeAsync"/> has not completed.</exception>
+    public static CryptoKey FromJSObject(JSObject key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ObjectDisposedException.ThrowIf(key.IsDisposed, key);
+        if (!Crypto.IsInitialized)
+        {
+            throw new InvalidOperationException(
+                $"BlazorCrypto is not initialized. Call 'await {nameof(Crypto)}.{nameof(Crypto.InitializeAsync)}()' once at startup before using synchronous members.");
+        }
+
+        string description;
+        try
+        {
+            description = Interop.WebCryptoInterop.DescribeKey(key);
+        }
+        catch (JSException ex)
+        {
+            throw new ArgumentException("The object is not a JavaScript CryptoKey.", nameof(key), ex);
+        }
+
+        return Interop.KeyDescription.Parse(key, description);
+    }
+
+    /// <summary>
+    /// The JavaScript <c>CryptoKey</c> object, for example to store it in IndexedDB. It belongs to this key: don't
+    /// dispose it, and don't use it after this key is disposed.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The key has been disposed.</exception>
+    public JSObject ToJSObject() => Handle;
+
     /// <summary>Releases the handle to the browser key.</summary>
     public void Dispose()
     {

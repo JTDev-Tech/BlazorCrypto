@@ -1,9 +1,9 @@
 # BlazorCrypto.Messaging: design
 
-Status: **in progress**. Milestones 1 and 2 (section 12) are implemented in
+Status: **in progress**. Milestones 1 to 3 (section 12) are implemented in
 [`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging): suite 1 identities, fingerprints, safety numbers,
-sealing and opening messages with Padmé padding, and attachments with the JSON converter. The rest of the public API
-(key protection, suite 2) is still a skeleton that throws `NotImplementedException`.
+sealing and opening messages with Padmé padding, attachments with the JSON converter, and key protection with a PIN
+and device key or a password. Suite 2 (P-256) is not implemented yet.
 
 ## 1. Goal
 
@@ -130,7 +130,8 @@ await identityStore.SaveAsync("me", await protector.ProtectWithPinAsync(me, newP
 - Wrapping uses Web Crypto `wrapKey`, which only accepts **extractable** keys. An identity therefore has to be
   created, restored or unlocked with `extractable: true` to make a new blob from it. After that, unlock it
   non-extractable for everyday use (`UnlockWithPinAsync`'s default).
-- **Changing the PIN**: unlock with `extractable: true` and protect again with the new PIN.
+- **Changing the PIN**: unlock with `extractable: true` and protect again with the new PIN. Every
+  `ProtectWithPinAsync` call creates a new device key, so then call `ForgetDeviceAsync` on the old blob.
   **Changing the password**: restore the backup with the old password, create a new backup, upload it.
 - Each device has its own device key and its own PIN blob. All devices share one server backup.
 - The private keys go from the browser's key store into wrapped form inside `wrapKey` / `unwrapKey`, so they never appear as bytes in .NET or JavaScript memory.
@@ -160,7 +161,7 @@ recover the device key, depending on the browser and OS. They can then brute-for
 falls in minutes on one GPU, even at 600,000 iterations. The docs will recommend 6+ digits, or a longer passcode,
 and say plainly that the PIN guards the device copy against casual access, not against a compromised device.
 
-**Device key storage.** `IDeviceKeyStore` abstracts it; the library ships `IndexedDbDeviceKeyStore`, its default.
+**Device key storage.** `IDeviceKeyStore` abstracts it (an app can register its own before `AddSecureMessaging`); the library ships `IndexedDbDeviceKeyStore`, its default.
 That needs a small JS module in the package (IndexedDB has no .NET API), so `BlazorCrypto.Messaging` becomes a
 Razor class library like BlazorCrypto. Database `BlazorCrypto.Messaging`, object store `deviceKeys`, one record per
 device key ID: `{ key: CryptoKey, failedAttempts: number }`. The PIN blob stores the device key ID, so one device can
@@ -218,7 +219,7 @@ are validated. Raising the upper bound later is a library change, so old blobs s
 
 | Member of `IIdentityProtector` | |
 | --- | --- |
-| `ProtectWithPinAsync(identity, pin)` → `PinProtectedIdentity` | Creates a device key if needed and wraps the identity with PIN + device key. |
+| `ProtectWithPinAsync(identity, pin)` → `PinProtectedIdentity` | Creates a new device key and wraps the identity with PIN + device key. |
 | `UnlockWithPinAsync(blob, pin, extractable = false)` → `PrivateIdentity` | Unwraps; counts failures; deletes the device key after `MaxPinAttempts`. |
 | `CreateBackupAsync(identity, password)` → `PasswordProtectedIdentity` | Wraps the identity with the password, for the server. |
 | `RestoreBackupAsync(blob, password, extractable = false)` → `PrivateIdentity` | Unwraps a backup on any device. |
@@ -377,7 +378,7 @@ All derive from `SecureMessagingException : CryptographicException`:
 | `UnsupportedSuiteException` | Unknown suite ID, suites of the two identities differ, or the browser lacks the suite's algorithms. |
 | `MessageAuthenticationException` | AES-GCM decryption fails, or the signature doesn't verify. These are deliberately not told apart. |
 | `UnknownSenderException` | The resolver returns no identity for the sender's fingerprint. |
-| `IncorrectPinException` | The PIN is wrong (or the blob was changed). Has `RemainingAttempts`. |
+| `IncorrectPinException` | The PIN is wrong. Has `RemainingAttempts`. A changed blob fails the device-key layer first, as `MessageAuthenticationException`, and doesn't count as a wrong PIN. |
 | `PinAttemptsExceededException` | Too many wrong PINs: the device key was deleted. Restore from the password backup. |
 | `DeviceKeyNotFoundException` | The PIN blob's device key isn't on this device: another device's blob, or forgotten. |
 | `IncorrectPasswordException` | The password is wrong (or the backup was changed). |
@@ -410,7 +411,7 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 
 1. **Core**: suite 1, identities, `PublicIdentity` encoding, fingerprints and safety numbers, the seal/open format, `JsonMessageSerializer<T>`, errors, unit and browser tests. **Done.** Padmé padding and `CipherSuite.IsSupportedAsync` for suite 1 came with it, since both were small.
 2. **Attachments**: `Attachment`, `AttachmentCollection` and the JSON converter, plus the 20 MB browser test. **Done.**
-3. **Key protection**: `IIdentityProtector`, both blob formats, the IndexedDB device key store and its JS module, the attempt limit, tests.
+3. **Key protection**: `IIdentityProtector`, both blob formats, the IndexedDB device key store and its JS module, the attempt limit, tests. **Done.** It added `CryptoKey.FromJSObject` / `ToJSObject` to BlazorCrypto, so a device key store, the library's or an app's own, can hand back keys it loads from IndexedDB.
 4. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites.
 5. **Polish and release**: Padmé padding, test vectors, a two-party chat demo in the sample app, README, and packing the new package in `release.yml` (it ships with BlazorCrypto's version).
 

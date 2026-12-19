@@ -10,7 +10,10 @@ namespace BlazorCrypto.Messaging.Protection;
 /// </remarks>
 public interface IIdentityProtector
 {
-    /// <summary>Wraps an identity with <paramref name="pin"/> and this device's device key, creating the device key if needed.</summary>
+    /// <summary>
+    /// Wraps an identity with <paramref name="pin"/> and a new device key. When this replaces an older blob (a PIN
+    /// change), call <see cref="ForgetDeviceAsync"/> on the old one to delete its device key.
+    /// </summary>
     /// <param name="identity">An <see cref="PrivateIdentity.Extractable"/> identity.</param>
     /// <param name="pin">The PIN, at least <see cref="IdentityProtectionOptions.MinPinLength"/> characters.</param>
     /// <exception cref="InvalidOperationException">The identity is not extractable.</exception>
@@ -25,6 +28,8 @@ public interface IIdentityProtector
     /// <see langword="false"/> for everyday use.
     /// </param>
     /// <exception cref="IncorrectPinException">The PIN is wrong.</exception>
+    /// <exception cref="MessageAuthenticationException">The blob has been changed. Not counted as a wrong PIN.</exception>
+    /// <exception cref="ArgumentException">The PIN is empty.</exception>
     /// <exception cref="PinAttemptsExceededException">Too many wrong PINs; the device key has been deleted.</exception>
     /// <exception cref="DeviceKeyNotFoundException">The blob's device key is not on this device.</exception>
     Task<PrivateIdentity> UnlockWithPinAsync(PinProtectedIdentity protectedIdentity, string pin, bool extractable = false);

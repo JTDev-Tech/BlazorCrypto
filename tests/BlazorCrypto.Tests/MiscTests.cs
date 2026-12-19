@@ -50,4 +50,8 @@ public class MiscTests
         Assert.Same(privateKey, priv);
         Assert.Throws<ArgumentNullException>(() => new CryptoKeyPair(null!, privateKey));
     }
+
+    [Fact]
+    public void CryptoKeyFromJSObject_RejectsNull() =>
+        Assert.Throws<ArgumentNullException>(() => CryptoKey.FromJSObject(null!));
 }
