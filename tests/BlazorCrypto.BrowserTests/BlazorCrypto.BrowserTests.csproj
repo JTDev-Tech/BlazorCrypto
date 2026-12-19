@@ -5,12 +5,22 @@
        PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH to an existing Chromium/Chrome binary. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- Runs once per target framework, publishing the test app for that framework. -->
+    <TargetFrameworks>$(SupportedTargetFrameworks)</TargetFrameworks>
+    <TargetFramework></TargetFramework>
     <IsPackable>false</IsPackable>
     <NoWarn>$(NoWarn);CA1707</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>TargetFramework</_Parameter1>
+      <_Parameter2>$(TargetFramework)</_Parameter2>
+    </AssemblyAttribute>
   </ItemGroup>
 
   <ItemGroup>

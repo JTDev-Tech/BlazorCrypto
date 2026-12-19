@@ -46,7 +46,9 @@ jobs:
       - name: Set up .NET
         uses: actions/setup-dotnet@v5
         with:
+          # The .NET 11 SDK from global.json builds both target frameworks; the .NET 10 runtime runs the net10.0 tests.
           global-json-file: global.json
+          dotnet-version: 10.0.x
 
       - name: Restore
         run: dotnet restore BlazorCrypto.slnx
