@@ -20,6 +20,12 @@ internal static class MessageFormat
     public const int IvLength = 12;
     public const int MaxAttachments = ushort.MaxValue;
 
+    /// <summary>Flags of an ordinary message.</summary>
+    public const byte NoFlags = 0x00;
+
+    /// <summary>Flags of the key message inside a disclosure package (section 6.8).</summary>
+    public const byte DisclosureFlag = 0x01;
+
     /// <summary>The most recipients one message can have.</summary>
     public const int MaxRecipients = 64;
 
@@ -74,7 +80,7 @@ internal static class MessageFormat
     public static int MinMessageLength(CipherSuite suite, int recipientCount, int presentCount) =>
         EnvelopeLength(suite, recipientCount, presentCount) + InnerFixedLength(suite, recipientCount) + MinBodyLength + TagLength;
 
-    public static byte[] BuildHeader(CipherSuite suite, int recipientCount, ReadOnlySpan<byte> ephemeralPublicKey)
+    public static byte[] BuildHeader(CipherSuite suite, int recipientCount, ReadOnlySpan<byte> ephemeralPublicKey, byte flags = NoFlags)
     {
         if (ephemeralPublicKey.Length != suite.AgreementKeyLength)
         {
@@ -89,10 +95,69 @@ internal static class MessageFormat
         byte[] header = new byte[HeaderLength(suite)];
         header[0] = Version;
         header[1] = suite.Id;
-        header[2] = 0; // flags
+        header[2] = flags;
         header[3] = (byte)recipientCount;
         ephemeralPublicKey.CopyTo(header.AsSpan(HeaderPrefixLength));
         return header;
+    }
+
+    /// <summary>Checks the version, suite, flags and recipient count at the start of a message or disclosed original.</summary>
+    private static (CipherSuite Suite, int RecipientCount) ParseHeaderPrefix(ReadOnlySpan<byte> message, byte expectedFlags)
+    {
+        if (message.Length < HeaderPrefixLength)
+        {
+            throw new MessageFormatException("The message is too short.");
+        }
+
+        if (message[0] != Version)
+        {
+            throw new MessageFormatException(message[0] == DisclosureFormat.PackageMarker
+                ? "This is a disclosure package: open it with OpenDisclosureAsync."
+                : $"Unknown message version 0x{message[0]:x2}.");
+        }
+
+        CipherSuite suite = CipherSuite.FromId(message[1]);
+        if (message[2] != expectedFlags)
+        {
+            throw new MessageFormatException(message[2] switch
+            {
+                DisclosureFlag => "This is the key message of a disclosure package, not an ordinary message.",
+                NoFlags => "This is an ordinary message, not the key message of a disclosure package.",
+                _ => $"Unknown message flags 0x{message[2]:x2}.",
+            });
+        }
+
+        int recipientCount = message[3];
+        if (recipientCount is < 1 or > MaxRecipients)
+        {
+            throw new MessageFormatException($"The message has {recipientCount} recipients; it must have 1 to {MaxRecipients}.");
+        }
+
+        return (suite, recipientCount);
+    }
+
+    /// <summary>
+    /// The part of a sealed message that a disclosure carries (section 6.8): <c>header || content IV || ciphertext</c>,
+    /// without the presence mask and stanzas, which only the recipients' own keys can use.
+    /// </summary>
+    public static byte[] ExtractOriginal(ReadOnlySpan<byte> message)
+    {
+        Envelope envelope = ParseEnvelope(message);
+        return [.. message[..envelope.HeaderLength], .. message[envelope.IvOffset..]];
+    }
+
+    /// <summary>Reads and checks a disclosed original: <c>header || content IV || ciphertext</c>.</summary>
+    /// <returns>The suite, the recipient count, and the header length (the IV follows it).</returns>
+    public static (CipherSuite Suite, int RecipientCount, int HeaderLength) ParseOriginal(ReadOnlySpan<byte> original)
+    {
+        (CipherSuite suite, int recipientCount) = ParseHeaderPrefix(original, NoFlags);
+        int headerLength = HeaderLength(suite);
+        if (original.Length < headerLength + IvLength + InnerFixedLength(suite, recipientCount) + MinBodyLength + TagLength)
+        {
+            throw new MessageFormatException("The disclosed message is too short.");
+        }
+
+        return (suite, recipientCount, headerLength);
     }
 
     /// <summary>A presence mask with the first <paramref name="recipientCount"/> bits set.</summary>
@@ -112,30 +177,9 @@ internal static class MessageFormat
     /// Unknown version, non-zero flags, a bad recipient count, a bad presence mask or too short.
     /// </exception>
     /// <exception cref="UnsupportedSuiteException">Unknown suite.</exception>
-    public static Envelope ParseEnvelope(ReadOnlySpan<byte> message)
+    public static Envelope ParseEnvelope(ReadOnlySpan<byte> message, byte expectedFlags = NoFlags)
     {
-        if (message.Length < HeaderPrefixLength)
-        {
-            throw new MessageFormatException("The message is too short.");
-        }
-
-        if (message[0] != Version)
-        {
-            throw new MessageFormatException($"Unknown message version 0x{message[0]:x2}.");
-        }
-
-        CipherSuite suite = CipherSuite.FromId(message[1]);
-        if (message[2] != 0)
-        {
-            throw new MessageFormatException($"Unknown message flags 0x{message[2]:x2}.");
-        }
-
-        int recipientCount = message[3];
-        if (recipientCount is < 1 or > MaxRecipients)
-        {
-            throw new MessageFormatException($"The message has {recipientCount} recipients; it must have 1 to {MaxRecipients}.");
-        }
-
+        (CipherSuite suite, int recipientCount) = ParseHeaderPrefix(message, expectedFlags);
         int headerLength = HeaderLength(suite);
         int maskLength = MaskLength(recipientCount);
         if (message.Length < headerLength + maskLength)

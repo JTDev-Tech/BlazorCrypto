@@ -32,6 +32,7 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
         yield return ("seal: with the vector's ephemeral key, ID and time, the library seals the same message", Seal);
         yield return ("password: the library restores the vector backup", Password);
         yield return ("PIN: the library unlocks the vector blob with its device key", Pin);
+        yield return ("disclosure: the moderator opens the vector package, and the library discloses the same package", Disclosure);
     }
 
     private static byte[] Hex(JsonElement element, string name) => Convert.FromHexString(element.GetProperty(name).GetString()!);
@@ -181,6 +182,61 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
             Check.Bytes(expectedInner, actualInner, $"{name}: inner plaintext outside the signature");
             await messenger.OpenAsync(actual, new RawSerializer(), opener, alice.PublicIdentity);
         }
+    }
+
+    private async Task Disclosure()
+    {
+        JsonElement vector = Vectors.GetProperty("disclosure");
+        using PrivateIdentity alice = await ImportIdentityAsync(Vectors.GetProperty("sender"));
+        using PrivateIdentity bob = await ImportIdentityAsync(Vectors.GetProperty("recipient"));
+        using PrivateIdentity moderator = await ImportIdentityAsync(vector.GetProperty("moderator"));
+        JsonElement message = Vectors.GetProperty("messages").EnumerateArray()
+            .Single(m => m.GetProperty("name").GetString() == vector.GetProperty("message").GetString());
+        byte[] sealedMessage = Hex(message, "sealed");
+        byte[] expected = Hex(vector, "package");
+
+        // Opening the vector package.
+        SecureMessenger messenger = Messenger(vector.GetProperty("disclosedAt").GetInt64());
+        OpenedDisclosure<Raw> opened = await messenger.OpenDisclosureAsync(
+            expected, new RawSerializer(), moderator, expectedDiscloser: bob.PublicIdentity, expectedSender: alice.PublicIdentity);
+        Check.Bytes(Hex(message, "content"), opened.Message.Content, "disclosed content");
+        Check.Equal(new Guid(Hex(message, "messageId"), bigEndian: true), opened.MessageId, "message ID");
+        Check.Equal(new Guid(Hex(vector, "disclosureId"), bigEndian: true), opened.DisclosureId, "disclosure ID");
+        Check.Equal(vector.GetProperty("disclosedAt").GetInt64(), opened.DisclosedAt.ToUnixTimeMilliseconds(), "disclosed at");
+        Check.True(opened.RecipientFingerprints.Count == 2
+            && opened.RecipientFingerprints[0].Span.SequenceEqual(bob.PublicIdentity.Fingerprint.Span)
+            && opened.RecipientFingerprints[1].Span.SequenceEqual(alice.PublicIdentity.Fingerprint.Span), "recipient fingerprints");
+
+        // Disclosing the vector message with the vector's random values and ephemeral key.
+        var random = new Dictionary<string, byte[]>
+        {
+            ["content-key"] = Hex(vector, "contentKey"),
+            ["content-iv"] = Hex(vector, "contentIv"),
+            ["message-id"] = Hex(vector, "disclosureId"),
+        };
+        messenger.RandomSource = (purpose, destination) => random[purpose].CopyTo(destination);
+        messenger.EphemeralKeySource = async s => new CryptoKeyPair(
+            await crypto.Subtle.ImportKeyAsync(KeyFormat.Raw, Hex(vector, "ephemeralPublicKey"), s.AgreementKeyImport, true, KeyUsages.None),
+            await crypto.Subtle.ImportKeyAsync(KeyFormat.Pkcs8, Hex(vector, "ephemeralPrivateKeyPkcs8"), s.AgreementKeyImport, false, KeyUsages.DeriveBits));
+        SealedDisclosure disclosure = await messenger.DiscloseAsync(sealedMessage, bob, moderator.PublicIdentity);
+        byte[] actual = disclosure.Data.ToArray();
+        Check.Equal(new Guid(Hex(vector, "disclosureId"), bigEndian: true), disclosure.DisclosureId, "disclosure ID");
+
+        if (suite == CipherSuite.X25519Ed25519)
+        {
+            Check.Bytes(expected, actual, "package");
+            return;
+        }
+
+        // Web Crypto's ECDSA signatures are randomized: the original section and the key message's envelope must match.
+        (ReadOnlyMemory<byte> expectedKey, ReadOnlyMemory<byte> expectedOriginal) = DisclosureFormat.ParsePackage(expected);
+        (ReadOnlyMemory<byte> actualKey, ReadOnlyMemory<byte> actualOriginal) = DisclosureFormat.ParsePackage(actual);
+        Check.Bytes(Hex(vector, "original"), actualOriginal, "original");
+        Check.Bytes(expectedOriginal, actualOriginal, "original in the package");
+        Check.Equal(expected.Length, actual.Length, "package length");
+        int envelopeLength = MessageFormat.EnvelopeLength(suite, 1, 1);
+        Check.Bytes(expectedKey[..envelopeLength], actualKey[..envelopeLength], "key message envelope");
+        await messenger.OpenDisclosureAsync(actual, new RawSerializer(), moderator, expectedDiscloser: bob.PublicIdentity, expectedSender: alice.PublicIdentity);
     }
 
     private async Task Password()

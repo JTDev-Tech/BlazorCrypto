@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 namespace BlazorCrypto.Messaging;
 
 /// <summary>The default <see cref="ISecureMessenger"/>. Register it with <c>services.AddSecureMessaging()</c>.</summary>
-public sealed class SecureMessenger : ISecureMessenger
+public sealed partial class SecureMessenger : ISecureMessenger
 {
     private readonly ICrypto crypto;
     private readonly ISubtleCrypto subtle;
@@ -91,7 +91,12 @@ public sealed class SecureMessenger : ISecureMessenger
     }
 
     /// <inheritdoc/>
-    public async Task<SealedMessage> SealAsync<T>(T message, IMessageSerializer<T> serializer, PrivateIdentity sender, IReadOnlyList<PublicIdentity> recipients, SealOptions? options = null)
+    public Task<SealedMessage> SealAsync<T>(T message, IMessageSerializer<T> serializer, PrivateIdentity sender, IReadOnlyList<PublicIdentity> recipients, SealOptions? options = null) =>
+        SealCoreAsync(message, serializer, sender, recipients, options, MessageFormat.NoFlags);
+
+    /// <summary>Seals an ordinary message, or with <see cref="MessageFormat.DisclosureFlag"/> a disclosure's key message.</summary>
+    private async Task<SealedMessage> SealCoreAsync<T>(
+        T message, IMessageSerializer<T> serializer, PrivateIdentity sender, IReadOnlyList<PublicIdentity> recipients, SealOptions? options, byte flags)
     {
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(sender);
@@ -137,7 +142,7 @@ public sealed class SecureMessenger : ISecureMessenger
             Fill("content-key", contentKey);
             Fill("content-iv", contentIv);
             Fill("message-id", messageId);
-            (byte[] envelope, byte[] header) = await CreateEnvelopeAsync(suite, to, contentKey, contentIv).ConfigureAwait(false);
+            (byte[] envelope, byte[] header) = await CreateEnvelopeAsync(suite, to, contentKey, contentIv, flags).ConfigureAwait(false);
 
             long sentAt = this.options.TimeProvider.GetUtcNow().ToUnixTimeMilliseconds();
             byte[] recipientFingerprints = [.. to.SelectMany(r => r.Fingerprint.ToArray())];
@@ -275,12 +280,14 @@ public sealed class SecureMessenger : ISecureMessenger
         ReadOnlyMemory<byte> sealedMessage,
         IMessageSerializer<T> serializer,
         PrivateIdentity recipient,
-        Func<ReadOnlyMemory<byte>, ValueTask<PublicIdentity?>> resolveSender)
+        Func<ReadOnlyMemory<byte>, ValueTask<PublicIdentity?>> resolveSender,
+        byte flags = MessageFormat.NoFlags,
+        bool clearPlaintext = false)
     {
         ArgumentNullException.ThrowIfNull(serializer);
         ArgumentNullException.ThrowIfNull(recipient);
 
-        Decrypted decrypted = await DecryptAsync(sealedMessage, recipient).ConfigureAwait(false);
+        Decrypted decrypted = await DecryptAsync(sealedMessage, recipient, flags).ConfigureAwait(false);
         byte[] inner = decrypted.Inner;
         bool succeeded = false;
         try
@@ -296,52 +303,9 @@ public sealed class SecureMessenger : ISecureMessenger
                 throw new MessageAuthenticationException("The message could not be authenticated.");
             }
 
-            PublicIdentity sender = await resolveSender(fields.SenderFingerprint).ConfigureAwait(false)
-                ?? throw new UnknownSenderException("The message's sender is not known.");
-            if (!sender.Fingerprint.Span.SequenceEqual(fields.SenderFingerprint.Span))
-            {
-                throw new UnknownSenderException("The sender resolver returned an identity with a different fingerprint.");
-            }
-
-            if (!sender.Suite.Equals(suite))
-            {
-                throw new UnsupportedSuiteException($"The sender uses cipher suite {sender.Suite.Name} but the message uses {suite.Name}.");
-            }
-
-            byte[] bodyHash = await subtle.DigestAsync(DigestAlgorithm.Sha256, fields.Body).ConfigureAwait(false);
-            byte[] signedData = MessageFormat.BuildSignedData(
-                decrypted.Header,
-                decrypted.ContentIv,
-                fields.RecipientFingerprintBytes.Span,
-                fields.SenderFingerprint.Span,
-                fields.MessageId.Span,
-                fields.SentAt,
-                bodyHash);
-            CryptoKey verifyKey = await sender.GetVerifyKeyAsync(subtle).ConfigureAwait(false);
-            bool valid;
-            try
-            {
-                valid = await subtle.VerifyAsync(suite.SignAlgorithm, verifyKey, fields.Signature, signedData).ConfigureAwait(false);
-            }
-            catch (WebCryptoException ex)
-            {
-                throw new MessageAuthenticationException("The message could not be authenticated.", ex);
-            }
-
-            if (!valid)
-            {
-                throw new MessageAuthenticationException("The message could not be authenticated.");
-            }
-
-            var attachments = new AttachmentCollection();
-            foreach (ReadOnlyMemory<byte> attachment in fields.Attachments)
-            {
-                attachments.Add(attachment);
-            }
-
-            // Authenticated: only now does the serializer see the content. Its exceptions pass through.
-            T value = serializer.Deserialize(fields.Content.Span, attachments);
-            succeeded = true;
+            (T value, PublicIdentity sender) = await VerifyAndDeserializeAsync(
+                fields, suite, decrypted.Header, decrypted.ContentIv, resolveSender, serializer).ConfigureAwait(false);
+            succeeded = !clearPlaintext;
             return new OpenedMessage<T>(
                 value,
                 sender,
@@ -360,16 +324,76 @@ public sealed class SecureMessenger : ISecureMessenger
     }
 
     /// <summary>
+    /// Resolves the sender, checks its suite, verifies its signature over the parsed inner plaintext and, only then,
+    /// deserializes the content (section 6.4).
+    /// </summary>
+    private async Task<(T Value, PublicIdentity Sender)> VerifyAndDeserializeAsync<T>(
+        InnerMessage fields,
+        CipherSuite suite,
+        byte[] header,
+        byte[] contentIv,
+        Func<ReadOnlyMemory<byte>, ValueTask<PublicIdentity?>> resolveSender,
+        IMessageSerializer<T> serializer)
+    {
+        PublicIdentity sender = await resolveSender(fields.SenderFingerprint).ConfigureAwait(false)
+            ?? throw new UnknownSenderException("The message's sender is not known.");
+        if (!sender.Fingerprint.Span.SequenceEqual(fields.SenderFingerprint.Span))
+        {
+            throw new UnknownSenderException("The sender resolver returned an identity with a different fingerprint.");
+        }
+
+        if (!sender.Suite.Equals(suite))
+        {
+            throw new UnsupportedSuiteException($"The sender uses cipher suite {sender.Suite.Name} but the message uses {suite.Name}.");
+        }
+
+        byte[] bodyHash = await subtle.DigestAsync(DigestAlgorithm.Sha256, fields.Body).ConfigureAwait(false);
+        byte[] signedData = MessageFormat.BuildSignedData(
+            header,
+            contentIv,
+            fields.RecipientFingerprintBytes.Span,
+            fields.SenderFingerprint.Span,
+            fields.MessageId.Span,
+            fields.SentAt,
+            bodyHash);
+        CryptoKey verifyKey = await sender.GetVerifyKeyAsync(subtle).ConfigureAwait(false);
+        bool valid;
+        try
+        {
+            valid = await subtle.VerifyAsync(suite.SignAlgorithm, verifyKey, fields.Signature, signedData).ConfigureAwait(false);
+        }
+        catch (WebCryptoException ex)
+        {
+            throw new MessageAuthenticationException("The message could not be authenticated.", ex);
+        }
+
+        if (!valid)
+        {
+            throw new MessageAuthenticationException("The message could not be authenticated.");
+        }
+
+        var attachments = new AttachmentCollection();
+        foreach (ReadOnlyMemory<byte> attachment in fields.Attachments)
+        {
+            attachments.Add(attachment);
+        }
+
+        // Authenticated: only now does the serializer see the content. Its exceptions pass through.
+        return (serializer.Deserialize(fields.Content.Span, attachments), sender);
+    }
+
+    /// <summary>
     /// Generates the ephemeral key, builds the header and wraps <paramref name="contentKey"/> for each recipient.
     /// Returns the envelope, <c>header || presence mask || stanzas || content IV</c> (section 6.1), and the header.
     /// </summary>
-    private async Task<(byte[] Envelope, byte[] Header)> CreateEnvelopeAsync(CipherSuite suite, List<PublicIdentity> recipients, byte[] contentKey, byte[] contentIv)
+    private async Task<(byte[] Envelope, byte[] Header)> CreateEnvelopeAsync(
+        CipherSuite suite, List<PublicIdentity> recipients, byte[] contentKey, byte[] contentIv, byte flags = MessageFormat.NoFlags)
     {
         using CryptoKeyPair ephemeral = EphemeralKeySource is { } source
             ? await source(suite).ConfigureAwait(false)
             : await subtle.GenerateKeyAsync(suite.AgreementKeyGen, false, KeyUsages.DeriveBits).ConfigureAwait(false);
         byte[] ephemeralPublic = await subtle.ExportKeyAsync(KeyFormat.Raw, ephemeral.PublicKey).ConfigureAwait(false);
-        byte[] header = MessageFormat.BuildHeader(suite, recipients.Count, ephemeralPublic);
+        byte[] header = MessageFormat.BuildHeader(suite, recipients.Count, ephemeralPublic, flags);
 
         var envelope = new List<byte>(MessageFormat.EnvelopeLength(suite, recipients.Count));
         envelope.AddRange(header);
@@ -423,13 +447,15 @@ public sealed class SecureMessenger : ISecureMessenger
     /// <param name="RecipientCount">How many recipients the message was sealed to, removed ones included.</param>
     /// <param name="RecipientIndex">The position, in sealing order, of the stanza the recipient opened.</param>
     /// <param name="Inner">The inner plaintext. Not yet verified.</param>
-    internal sealed record Decrypted(byte[] Header, byte[] ContentIv, int RecipientCount, int RecipientIndex, byte[] Inner);
+    /// <param name="ContentKey">The content key, only when asked for; the caller clears it.</param>
+    internal sealed record Decrypted(byte[] Header, byte[] ContentIv, int RecipientCount, int RecipientIndex, byte[] Inner, byte[]? ContentKey = null);
 
     /// <summary>
     /// Checks the header and presence mask, finds the stanza that <paramref name="recipient"/> can unwrap and
     /// decrypts the content. Does not verify the signature.
     /// </summary>
-    internal async Task<Decrypted> DecryptAsync(ReadOnlyMemory<byte> sealedMessage, PrivateIdentity recipient)
+    internal async Task<Decrypted> DecryptAsync(
+        ReadOnlyMemory<byte> sealedMessage, PrivateIdentity recipient, byte flags = MessageFormat.NoFlags, bool keepContentKey = false)
     {
         ArgumentNullException.ThrowIfNull(recipient);
         if (sealedMessage.Length > options.MaxMessageSize)
@@ -437,7 +463,7 @@ public sealed class SecureMessenger : ISecureMessenger
             throw new MessageFormatException($"The message is {sealedMessage.Length} bytes, more than the maximum of {options.MaxMessageSize}.");
         }
 
-        Envelope envelope = MessageFormat.ParseEnvelope(sealedMessage.Span);
+        Envelope envelope = MessageFormat.ParseEnvelope(sealedMessage.Span, flags);
         CipherSuite suite = envelope.Suite;
         if (!suite.Equals(recipient.Suite))
         {
@@ -506,7 +532,13 @@ public sealed class SecureMessenger : ISecureMessenger
             {
                 var parameters = new AesGcmParams(contentIv) { AdditionalData = MessageFormat.ContentAad(header, contentIv) };
                 byte[] inner = await subtle.DecryptAsync(parameters, key, sealedMessage[envelope.Length..]).ConfigureAwait(false);
-                return new Decrypted(header, contentIv, envelope.RecipientCount, recipientIndex, inner);
+                Decrypted result = new(header, contentIv, envelope.RecipientCount, recipientIndex, inner, keepContentKey ? contentKey : null);
+                if (keepContentKey)
+                {
+                    contentKey = null; // the caller clears it
+                }
+
+                return result;
             }
             catch (WebCryptoException ex)
             {

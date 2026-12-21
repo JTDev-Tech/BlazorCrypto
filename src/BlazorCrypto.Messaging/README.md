@@ -86,6 +86,24 @@ byte[] hidden = await Messenger.RemoveRecipientAsync(storedBytes, me, me.PublicI
 
 This deletes data rather than revoking access: someone who kept the earlier bytes or the content can still read it.
 
+## Show a message to a third party
+
+A recipient can disclose a message they received, for example to report it to a moderator, so the moderator can
+check who sent it, to whom, and that the content is unchanged. Only that one message's key is handed over, sealed to
+the moderator and signed by the discloser; the discloser's private keys stay private.
+
+```csharp
+SealedDisclosure report = await Messenger.DiscloseAsync(storedBytes, me, moderator);
+
+// The moderator checks the discloser's and the original sender's signatures.
+OpenedDisclosure<ChatMessage> shown = await Messenger.OpenDisclosureAsync(
+    report.Data, ChatJson.Default.ChatMessage, moderatorIdentity, contacts);
+// shown.Message, shown.Sender, shown.RecipientFingerprints, shown.Discloser, shown.DisclosedAt
+```
+
+The whole message is revealed, attachments included, along with everyone it was sent to. A disclosure proves the
+sender signed the content; that can't be taken back. Only the message's recipients can disclose it.
+
 ## Keep identities between visits
 
 ```csharp

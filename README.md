@@ -8,7 +8,7 @@ The browser's [Web Crypto API](https://www.w3.org/TR/WebCryptoAPI/) for **Blazor
 - One strongly typed class per Web Crypto parameter dictionary (`AesGcmParams`, `RsaHashedKeyGenParams`, `Pbkdf2Params`, …).
 - Trimming and AOT compatible. Targets .NET 10 and .NET 11.
 
-A companion package, **[BlazorCrypto.Messaging](src/BlazorCrypto.Messaging/README.md)**, builds end-to-end encrypted messaging on top of it: your own C# objects, from a line of text to a full-size photo, sealed to one or more recipients (the sender included, if they want to read their sent messages elsewhere) and signed by the sender, with identities kept behind a PIN on the device and a password backup for other devices.
+A companion package, **[BlazorCrypto.Messaging](src/BlazorCrypto.Messaging/README.md)**, builds end-to-end encrypted messaging on top of it: your own C# objects, from a line of text to a full-size photo, sealed to one or more recipients (the sender included, if they want to read their sent messages elsewhere) and signed by the sender, verifiably disclosable to a third party such as a moderator, with identities kept behind a PIN on the device and a password backup for other devices.
 
 ## Install
 
