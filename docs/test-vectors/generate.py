@@ -142,9 +142,12 @@ def seal(suite, sender: Identity, recipients: list, case: dict) -> bytes:
     ephemeral_public = suite.public_bytes(ephemeral)
     content_key, content_iv = case["contentKey"], case["contentIv"]
 
-    # 6.1 header, then 6.2: one stanza per recipient wrapping the content key, then the content IV.
+    # 6.1 header and presence mask, then 6.2: one stanza per recipient wrapping the content key, then the content IV.
     header = bytes([VERSION, suite.id, 0x00, len(recipients)]) + ephemeral_public
-    envelope = header
+    mask = bytearray((len(recipients) + 7) // 8)
+    for i in range(len(recipients)):
+        mask[i // 8] |= 1 << (i % 8)
+    stanzas = []
     for recipient in recipients:
         shared = suite.agree(ephemeral, recipient.agreement_public)
         okm = HKDF(
@@ -153,8 +156,7 @@ def seal(suite, sender: Identity, recipients: list, case: dict) -> bytes:
             salt=ephemeral_public + recipient.agreement_public,
             info=SEAL_LABEL + bytes([suite.id]),
         ).derive(shared)
-        envelope += AESGCM(okm[:32]).encrypt(okm[32:], content_key, header)
-    envelope += content_iv
+        stanzas.append(AESGCM(okm[:32]).encrypt(okm[32:], content_key, header))
 
     # 6.3 body.
     body = struct.pack(">I", len(content)) + content + struct.pack(">H", len(attachments))
@@ -165,7 +167,7 @@ def seal(suite, sender: Identity, recipients: list, case: dict) -> bytes:
     message_id = case["messageId"]
     sent_at = struct.pack(">q", case["sentAt"])
     recipient_fingerprints = b"".join(r.fingerprint for r in recipients)
-    signed = (SIGN_LABEL + envelope + recipient_fingerprints + sender.fingerprint + message_id + sent_at
+    signed = (SIGN_LABEL + header + content_iv + recipient_fingerprints + sender.fingerprint + message_id + sent_at
               + hashlib.sha256(body).digest())
     signature = suite.sign(sender.signing, signed)
     assert len(signature) == 64
@@ -173,7 +175,12 @@ def seal(suite, sender: Identity, recipients: list, case: dict) -> bytes:
     inner = message_id + sent_at + sender.fingerprint + signature + recipient_fingerprints + body
     if case["padding"] == "Padme":
         inner += bytes(padme(len(inner)) - len(inner))
-    return envelope + AESGCM(content_key).encrypt(content_iv, inner, envelope)
+    # 6.5: a removed recipient's stanza is left out and its mask bit cleared; nothing else changes.
+    for index in case.get("removed", []):
+        mask[index // 8] &= ~(1 << (index % 8)) & 0xFF
+    present = b"".join(stanza for i, stanza in enumerate(stanzas) if i not in case.get("removed", []))
+    ciphertext = AESGCM(content_key).encrypt(content_iv, inner, header + content_iv)
+    return header + bytes(mask) + present + content_iv + ciphertext
 
 
 def kek(secret: str, salt: bytes, iterations: int) -> bytes:
@@ -255,6 +262,17 @@ def suite_vectors(suite) -> dict:
             "messageId": seed(f"{suite.name}/to-recipient-and-sender/message-id")[:16],
             "sentAt": 1_766_000_234_567,
         },
+        {
+            # The same kind of message with the recipient (position 0) removed: only the sender can open it.
+            "name": "recipient-removed",
+            "content": b'{"text":"hidden from the recipient"}',
+            "attachments": [],
+            "padding": "None",
+            "recipients": ["recipient", "sender"],
+            "removed": [0],
+            "messageId": seed(f"{suite.name}/recipient-removed/message-id")[:16],
+            "sentAt": 1_766_000_345_678,
+        },
     ]
     parties = {"sender": alice, "recipient": bob}
     for case in cases:
@@ -272,6 +290,7 @@ def suite_vectors(suite) -> dict:
             "attachments": [a.hex() for a in case["attachments"]],
             "padding": case["padding"],
             "recipients": case["recipients"],
+            "removed": case.get("removed", []),
             "contentKey": case["contentKey"].hex(),
             "contentIv": case["contentIv"].hex(),
             "messageId": case["messageId"].hex(),
@@ -296,7 +315,7 @@ def suite_vectors(suite) -> dict:
 def main():
     vectors = {
         "description": "Fixed test vectors for BlazorCrypto.Messaging v1 (docs/messaging-design.md). "
-                       "Messages are sealed by the sender to the parties in recipients, in that order. Byte strings are hex, except "
+                       "Messages are sealed by the sender to the parties in recipients, in that order, then the recipients at the positions in removed are removed. Byte strings are hex, except "
                        "publicIdentity and blob, which are base64url without padding as the library writes them. "
                        "Ed25519 and these RFC 6979 ECDSA signatures are deterministic; Web Crypto's ECDSA is not, "
                        "so a P-256 message sealed in a browser differs from these in its signature and ciphertext.",

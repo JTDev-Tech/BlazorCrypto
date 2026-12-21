@@ -2,7 +2,8 @@
 
 Status: **implemented**. All milestones (section 12) are done in
 [`src/BlazorCrypto.Messaging`](../src/BlazorCrypto.Messaging), which ships as the `BlazorCrypto.Messaging` NuGet
-package with BlazorCrypto's version. Fixed test vectors are in [`test-vectors`](test-vectors).
+package with BlazorCrypto's version. Fixed test vectors are in [`test-vectors`](test-vectors). The package is a
+**pre-release**: the format may still change between versions, as it did from 0.2.0 to 0.3.0 (section 12).
 
 ## 1. Goal
 
@@ -19,7 +20,7 @@ It never transports anything: sending, storing and routing the sealed bytes is t
 | Topic | Decision |
 | --- | --- |
 | Security model | **Sealed messages**: every message is self-contained, with a fresh ephemeral key and the sender's signature. No session state. |
-| Recipients | **1 to 64 per message.** The content is encrypted once and its key wrapped for each recipient; `SealOptions.IncludeSender` adds the sender. |
+| Recipients | **1 to 64 per message.** The content is encrypted once and its key wrapped for each recipient; `SealOptions.IncludeSender` adds the sender. A recipient can be **removed** later, with or without keys (section 6.5). |
 | Serialization | **Pluggable** `IMessageSerializer<T>`. The default is System.Text.Json with source generation (`JsonTypeInfo<T>`, trim/AOT safe). Binary content travels as raw bytes in an attachment section, not as base64. |
 | Algorithms | **Versioned cipher suites**, with the suite ID in every message. Suite 1 is X25519 + Ed25519; suite 2 is P-256 ECDH + ECDSA. |
 | Size | **One-shot** AES-GCM over the whole message, capped at **20 MiB** by default (configurable). |
@@ -48,7 +49,7 @@ including the server that relays them:
   ruled out. The wire format's version byte leaves room to add them later.
 - **Replays.** A message can be delivered twice. Each message carries a random `MessageId` and the sender's
   timestamp, and both are signed; deduplicating is up to the app.
-- **Metadata.** Who talks to whom, when, and roughly how much. Optional padding (section 6.5) hides exact sizes.
+- **Metadata.** Who talks to whom, when, and roughly how much. Optional padding (section 6.6) hides exact sizes.
   The relay also sees how many recipients a message has, though not who they are.
 - **Recipients hiding from each other.** Every recipient of a message can see the full recipient list.
 - **Deniability.** Signatures are non-repudiable: the recipient can prove to a third party that the sender signed the message.
@@ -242,11 +243,13 @@ All integers are big-endian. `||` is concatenation.
 ### 6.1 Outer message (what the app stores and sends)
 
 ```
-SealedMessage = envelope || AES-256-GCM(content key, content iv, aad = envelope, plaintext = inner)   (16-byte tag at the end)
+SealedMessage = envelope || AES-256-GCM(content key, content iv, aad = header || content iv, plaintext = inner)   (16-byte tag at the end)
 
-envelope      = header || stanza * recipient count || content iv (12)
+envelope      = header || presence mask || stanza * (recipients still present) || content iv (12)
 header        = version (1, = 0x01) || suite (1) || flags (1, = 0x00) || recipient count (1, 1..64)
              || ephemeral agreement public key (32 | 65)
+presence mask = ceil(recipient count / 8) bytes; bit i (byte i / 8, value 1 << (i % 8)) is set while recipient i's
+                stanza is present
 stanza        = AES-256-GCM(kek_i, iv_i, aad = header, plaintext = content key (32))           (48 bytes)
 ```
 
@@ -254,11 +257,16 @@ A message is encrypted once, with a random content key and IV, however many reci
 then wrapped once per recipient in a **stanza**. All stanzas use the message's single ephemeral key, so adding a
 recipient costs one key agreement and 48 bytes, not a second copy of the content.
 
-- Stanzas carry no names. A relay sees only how many recipients a message has, not who they are. A recipient finds
-  its stanza by trying each one; a stanza that isn't theirs fails its GCM tag, which is cheap.
-- Each stanza is bound to the header, and the content to the whole envelope, so changing the version, suite, flags,
-  count, ephemeral key, any stanza or the IV makes opening fail. Non-zero flags are rejected in v1; they are
-  reserved for later options.
+- The recipient count is the number the message was **sealed** to; it never changes. The presence mask says which
+  of them still have a stanza, in sealing order. A freshly sealed message has every bit set. Bits past the count
+  must be zero, and at least one must be set.
+- Stanzas carry no names. A relay sees only how many recipients a message has (and which positions were removed),
+  not who they are. A recipient finds its stanza by trying each one; a stanza that isn't theirs fails its GCM tag,
+  which is cheap. The position of the stanza that opens tells the recipient its index in the signed recipient list.
+- Each stanza is bound to the header, and the content to the header and content IV, so changing the version, suite,
+  flags, count, ephemeral key or IV makes opening fail. The mask and stanzas are deliberately **not** bound to the
+  content or the signature, so a recipient can be removed later (section 6.5). Non-zero flags are rejected in v1;
+  they are reserved for later options.
 - More than 64 recipients is refused when sealing and when opening.
 
 ### 6.2 Key derivation
@@ -281,7 +289,7 @@ once. All keys are imported non-extractable, and the ephemeral key pair is disca
 ```
 inner      = message id (16, random) || sent at (8, Unix time in ms, from TimeProvider)
           || sender fingerprint (32) || signature (64)
-          || recipient fingerprints (32 * recipient count, in stanza order)
+          || recipient fingerprints (32 * recipient count, in sealing order)
           || body || padding (zero bytes)
 body       = content length (4) || content || attachment count (2) || { attachment length (4) || attachment bytes }*
 ```
@@ -291,21 +299,22 @@ The attachment section holds only the raw bytes. A parser reads `body` exactly; 
 (padding), or the message is rejected. A recipient fingerprint listed twice is rejected.
 
 The recipient list is inside the encryption, so only the recipients see it. Each recipient learns who else received
-the message; `OpenedMessage<T>.RecipientFingerprints` returns the list.
+the message; `OpenedMessage<T>.RecipientFingerprints` returns the list as it was sealed, removed recipients included.
 
 ### 6.4 Signature
 
 ```
-signed   = "BlazorCrypto.Messaging/v1/sign" || envelope || recipient fingerprints || sender fingerprint
+signed   = "BlazorCrypto.Messaging/v1/sign" || header || content iv || recipient fingerprints || sender fingerprint
         || message id || sent at || SHA-256(body)
 signature = Sign(sender signing private key, signed)       [Ed25519, or ECDSA P-256 with SHA-256]
 ```
 
-- Covering the **envelope** binds the signature to this ephemeral key, suite and every wrapped content key, so no
-  one can add, drop, reorder or replace a stanza.
-- Covering the **recipient fingerprints** fixes who the message is for. Opening also checks that the opener's own
-  fingerprint is in the list. Together these stop a recipient from re-sealing a signed message to someone else, or
-  quietly adding or removing a recipient.
+- Covering the **header** binds the signature to this ephemeral key, suite and recipient count. Only the sender
+  (who discards the ephemeral private key) and recipient i (who can derive kek_i) can make a stanza that opens for
+  recipient i, so nobody else can add or replace one.
+- Covering the **recipient fingerprints** fixes who the message is for. Opening also checks that the fingerprint at
+  the position of the stanza that opened is the opener's own. Together these stop a recipient from re-sealing a
+  signed message to someone else, and stop stanzas being swapped or moved to another position.
 - `SHA-256(body)` is computed with `SubtleCrypto.digest`, so a 20 MB body isn't passed to the signing function a second time.
 - Opening a message finds this identity's stanza, decrypts the content, finds the sender identity from its
   fingerprint (`ISenderResolver`, or an `expectedSender` argument), checks that the sender's suite matches, checks
@@ -318,20 +327,49 @@ signature = Sign(sender signing private key, signed)       [Ed25519, or ECDSA P-
 listed), so the sender can open the message later on any device where they unlock their identity, including a new
 device restored from the password backup (section 5.3). Without it, a sender cannot open what they sent.
 
-### 6.5 Padding (optional)
+### 6.5 Removing a recipient
+
+A recipient can be removed from a sealed message: its stanza is deleted and its bit in the presence mask cleared.
+Nothing else changes, so the result still opens, with a valid signature, for every other recipient, and the removed
+one finds no stanza of theirs. An app uses this to hide a message from one recipient (delete their access, keep the
+others'), or to drop the copies an identity can no longer open after its owner resets their keys.
+
+- **Keyless, by position:** `SealedMessage.RemoveRecipient(bytes, index)` (or `WithoutRecipient(index)`) needs no
+  identity, so a server can do it. The index is the position in the list the message was sealed to, with the sender
+  last if `IncludeSender` added them. The message doesn't say who is at which position, so the app records the order.
+  `SealedMessage.GetRecipientPresence(bytes)` reads which positions are still present.
+- **By fingerprint, with keys:** `ISecureMessenger.RemoveRecipientAsync(bytes, opener, fingerprint)` decrypts the
+  recipient list with any remaining recipient's identity, finds the position, and removes it. It does not verify
+  the sender's signature (no sender identity is needed), so a dishonest co-recipient could at worst misdirect a
+  removal, which anyone who can change the stored bytes could do anyway.
+- The last remaining recipient can't be removed (delete the message instead), nor one already removed.
+- `OpenedMessage<T>.RecipientFingerprints` still lists removed recipients: it is the signed list as sealed.
+
+What it does not do:
+
+- **It is not revocation.** It deletes data. A removed recipient who kept the earlier bytes, or the decrypted
+  content, can still read it. It hides the message from them only where the app's storage is the only copy.
+- **Stanzas aren't integrity-protected for the other recipients.** Because the mask and stanzas are left out of the
+  signature and the content's associated data, anyone who can change the stored bytes can delete or corrupt one
+  recipient's stanza without the others noticing. That recipient then can't open the message, which is exactly
+  what removal does, and is no more than deleting the message would do. No one can add a recipient, read the
+  content, or change what any recipient sees when they open it.
+
+### 6.6 Padding (optional)
 
 `SealOptions.Padding = MessagePadding.Padme` pads `inner` to the [Padmé](https://lbarman.ch/blog/padme/) length,
 so the size leaks at most about 12% more information than the size bucket. The default is `None`. Text messages
 are small, so the cost of padding is negligible for them. Images already vary widely in size.
 
-### 6.6 Overhead
+### 6.7 Overhead
 
-For suite 1 and one recipient, a message is 96 bytes of envelope (36 header + 48 stanza + 12 IV) + 152 bytes of
-fixed inner fields (120 + one 32-byte recipient fingerprint) + 6 bytes of body framing + 16 bytes of tag =
-**270 bytes** more than the serialized content, plus 4 bytes per attachment. Each further recipient adds **80
-bytes** (a 48-byte stanza and a 32-byte fingerprint), so a message the sender can also open is 350 bytes larger
-than its content. Suite 2's ephemeral key is 65 bytes, so its header is 69 bytes and the one-recipient overhead is
-**303 bytes**; its signatures are 64 bytes too (IEEE P1363 `r || s`, as Web Crypto produces them).
+For suite 1 and one recipient, a message is 97 bytes of envelope (36 header + 1 mask + 48 stanza + 12 IV) + 152
+bytes of fixed inner fields (120 + one 32-byte recipient fingerprint) + 6 bytes of body framing + 16 bytes of tag =
+**271 bytes** more than the serialized content, plus 4 bytes per attachment. Each further recipient adds **80
+bytes** (a 48-byte stanza and a 32-byte fingerprint), plus a mask byte for every 8 recipients, so a message the
+sender can also open is 351 bytes larger than its content. Removing a recipient takes their 48-byte stanza out.
+Suite 2's ephemeral key is 65 bytes, so its header is 69 bytes and the one-recipient overhead is **304 bytes**; its
+signatures are 64 bytes too (IEEE P1363 `r || s`, as Web Crypto produces them).
 
 ## 7. Serialization and attachments
 
@@ -378,6 +416,7 @@ internal sealed partial class AppJson : JsonSerializerContext;
 SealedMessage message = await messenger.SealAsync(new ChatMessage("hi", photo), AppJson.Default.ChatMessage, me, bob,
     new SealOptions { IncludeSender = true });               // me can open it too, on any device
 SealedMessage group = await messenger.SealAsync(chat, AppJson.Default.ChatMessage, me, [bob, carol]);
+byte[] withoutCarol = SealedMessage.RemoveRecipient(group.Data, 1);     // no keys needed: position in [bob, carol]
 await http.PostAsync(url, new ByteArrayContent(message.Data.ToArray()));
 
 // Receiving
@@ -387,14 +426,14 @@ OpenedMessage<ChatMessage> opened = await messenger.OpenAsync(bytes, AppJson.Def
 
 | Type | Role |
 | --- | --- |
-| `ISecureMessenger` / `SecureMessenger` | Entry point: create identities, seal messages to one or more recipients, and open them. |
+| `ISecureMessenger` / `SecureMessenger` | Entry point: create identities, seal messages to one or more recipients, open them, and remove a recipient by fingerprint. |
 | `CipherSuite` | Suite ID and name; `IsSupportedAsync(subtle)` probes the browser. |
 | `PrivateIdentity` | The four `CryptoKey`s and their `PublicIdentity`; `IDisposable`. |
 | `PublicIdentity` | Plain data: `Suite`, `Fingerprint`, `ToBytes()`, `ToString()`, `Parse()`, equality. |
 | `IIdentityProtector`, `PinProtectedIdentity`, `PasswordProtectedIdentity`, `IdentityProtectionOptions` | Wrapping identities with a PIN and device key, or a password (section 5). |
 | `IDeviceKeyStore`, `IndexedDbDeviceKeyStore` | Where device keys live; IndexedDB by default. |
 | `SafetyNumber` | `Compute(a, b)` → 60-digit string. |
-| `SealedMessage` | `Data`, `MessageId`, `Suite`; base64url helpers. |
+| `SealedMessage` | `Data`, `MessageId`, `Suite`; base64url helpers; `WithoutRecipient`, `RemoveRecipient` and `GetRecipientPresence` (section 6.5). |
 | `OpenedMessage<T>` | `Message`, `Sender`, `MessageId`, `SentAt`, `RecipientFingerprints`. |
 | `IMessageSerializer<T>`, `JsonMessageSerializer<T>`, `Attachment`, `AttachmentCollection` | Serialization. |
 | `ISenderResolver` | Looks up a sender's `PublicIdentity` by fingerprint (the app's contact list). |
@@ -410,9 +449,9 @@ All derive from `SecureMessagingException : CryptographicException`:
 
 | Exception | When |
 | --- | --- |
-| `MessageFormatException` | Unknown version, non-zero flags, a recipient count outside 1 to 64, a recipient listed twice, truncated or malformed data, non-zero padding, or over `MaxMessageSize`. |
+| `MessageFormatException` | Unknown version, non-zero flags, a recipient count outside 1 to 64, a presence mask with no recipient or a bit past the count, a recipient listed twice, truncated or malformed data, non-zero padding, or over `MaxMessageSize`. |
 | `UnsupportedSuiteException` | Unknown suite ID, the suites of the sender and a recipient differ, or the browser lacks the suite's algorithms. |
-| `MessageAuthenticationException` | No stanza is for this identity, AES-GCM decryption fails, this identity isn't in the signed recipient list, or the signature doesn't verify. These are deliberately not told apart. |
+| `MessageAuthenticationException` | No stanza is for this identity (never sealed to it, or removed), AES-GCM decryption fails, the signed recipient list doesn't name this identity at its stanza's position, or the signature doesn't verify. These are deliberately not told apart. |
 | `UnknownSenderException` | The resolver returns no identity for the sender's fingerprint. |
 | `IncorrectPinException` | The PIN is wrong. Has `RemainingAttempts`. A changed blob fails the device-key layer first, as `MessageAuthenticationException`, and doesn't count as a wrong PIN. |
 | `PinAttemptsExceededException` | Too many wrong PINs: the device key was deleted. Restore from the password backup. |
@@ -439,12 +478,13 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
   attachment, tampering of every header and body byte range, wrong recipient, wrong sender, suite mismatch,
   re-sealing to a third party failing verification. For several recipients: each one opening and seeing the signed
   list, the sender opening their own copy with `IncludeSender`, swapping, removing, duplicating or miscounting
-  stanzas, 64 recipients, and invalid recipient lists. For key protection: PIN and password round trips, wrong PIN
+  stanzas, 64 recipients, and invalid recipient lists. For removal: by position and by fingerprint, the others
+  still opening it with a valid signature, the removed one not, every changed byte, and the errors. For key protection: PIN and password round trips, wrong PIN
   and password, the attempt limit deleting the device key, a PIN blob failing on another device, tampering with
   every blob field, iteration counts outside the bounds being rejected before PBKDF2 runs, and changing the PIN and password.
 - **Fixed test vectors**: [`test-vectors/messaging-v1.json`](test-vectors/messaging-v1.json), for both suites:
-  identities with their private keys, fingerprints, the safety number, three sealed messages (text; attachments with
-  Padmé padding; one to the recipient and the sender), a password backup and a PIN blob with its device key. They are made by
+  identities with their private keys, fingerprints, the safety number, four sealed messages (text; attachments with
+  Padmé padding; one to the recipient and the sender; the same with the recipient removed), a password backup and a PIN blob with its device key. They are made by
   [`test-vectors/generate.py`](test-vectors/generate.py), a separate implementation of this document in Python, so
   checking the library against them compares two implementations. The browser tests open every vector as each of its recipients, unlock both
   blobs and, with internal hooks that inject the ephemeral key, content key, content IV and message ID (and a fixed
@@ -459,6 +499,7 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 4. **Suite 2 and probing**: P-256 suite, `CipherSuite.IsSupportedAsync`, tests against both suites. **Done.** Each suite's Web Crypto algorithms live on `CipherSuite`, so the rest of the code has no suite-specific branches. Every browser test runs once per suite, and a conformance test opens a sealed message with raw Web Crypto calls and the constants in section 6, so a change to the format or to a suite's algorithms fails even when sealing and opening still agree.
 5. **Polish and release**: Padmé padding, test vectors, a two-party chat demo in the sample app, README, and packing the new package in `release.yml` (it ships with BlazorCrypto's version). **Done.** Padmé had come with milestone 1. It also added the `OpenAsync` overload that takes a `JsonTypeInfo<T>` and an expected sender.
 6. **Multiple recipients**: one message sealed to 1 to 64 recipients, with the content key wrapped per recipient and the signed recipient list; `SealOptions.IncludeSender` so the sender can open their own messages on other devices; `OpenedMessage<T>.RecipientFingerprints`. **Done.** It changed the v1 format before any release of the messaging package, so the version byte is still `0x01`.
+7. **Removing a recipient** ([#11](https://github.com/JTDev-Tech/BlazorCrypto/issues/11)): the presence mask, a signature and content associated data that leave out the stanzas, `SealedMessage.RemoveRecipient` / `WithoutRecipient` / `GetRecipientPresence` and `ISecureMessenger.RemoveRecipientAsync`. **Done.** This changed the v1 format again, after 0.2.0 shipped: messages sealed with 0.2.0 can't be opened by 0.3.0. The packages are pre-release (0.3.0-beta.1) while the format may still change.
 
 ## 13. Open questions
 

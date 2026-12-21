@@ -94,4 +94,31 @@ public interface ISecureMessenger
     /// <param name="recipient">Your identity.</param>
     /// <param name="expectedSender">The only sender accepted; any other throws <see cref="UnknownSenderException"/>.</param>
     Task<OpenedMessage<T>> OpenAsync<T>(ReadOnlyMemory<byte> sealedMessage, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity recipient, PublicIdentity expectedSender);
+
+    /// <summary>
+    /// Removes one recipient from a message sealed to several, looking the recipient up by fingerprint. The result
+    /// still opens, with a valid signature, for every other recipient, but no longer for the removed one.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Only someone who can open the message knows which wrapped key belongs to whom, so <paramref name="opener"/>
+    /// must be one of its remaining recipients (the one being removed is fine). The recipient list is decrypted but
+    /// the sender's signature is not checked. When the app knows the order it sealed to, the keyless
+    /// <see cref="SealedMessage.RemoveRecipient(ReadOnlyMemory{byte}, int)"/> does the same without an identity.
+    /// </para>
+    /// <para>
+    /// This deletes data; it does not revoke access. Anyone who kept the earlier bytes, or the content, can still read it.
+    /// </para>
+    /// </remarks>
+    /// <param name="sealedMessage">The sealed bytes.</param>
+    /// <param name="opener">The identity of one of the message's remaining recipients.</param>
+    /// <param name="fingerprint">The <see cref="PublicIdentity.Fingerprint"/> of the recipient to remove.</param>
+    /// <returns>The sealed bytes without that recipient.</returns>
+    /// <exception cref="ArgumentException">
+    /// The message wasn't sealed to <paramref name="fingerprint"/>, that recipient was already removed, or it is the last one left.
+    /// </exception>
+    /// <exception cref="MessageAuthenticationException">
+    /// <paramref name="opener"/> can't open the message, or its stanzas were moved so the recipient list doesn't line up.
+    /// </exception>
+    Task<byte[]> RemoveRecipientAsync(ReadOnlyMemory<byte> sealedMessage, PrivateIdentity opener, ReadOnlyMemory<byte> fingerprint);
 }
