@@ -17,7 +17,8 @@
 
     <!-- NuGet package -->
     <PackageId>BlazorCrypto</PackageId>
-    <Version>0.1.0</Version>
+    <!-- The next release: release.yml checks that the release tag matches it. -->
+    <Version>0.3.0-beta.1</Version>
     <Description>A close-to-1:1 wrapper of the browser Web Crypto API (crypto.getRandomValues, crypto.randomUUID and crypto.subtle) for Blazor WebAssembly on .NET 10 and .NET 11, built on [JSImport] interop.</Description>
     <PackageTags>blazor;webassembly;wasm;webcrypto;subtlecrypto;crypto;cryptography</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>

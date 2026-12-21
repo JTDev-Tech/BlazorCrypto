@@ -2,7 +2,9 @@ name: Release
 
 # Builds, tests and packs the NuGet packages (BlazorCrypto and BlazorCrypto.Messaging, with the same version)
 # when a GitHub release is published.
-# The release tag is the package version, with or without a leading "v" (v1.2.0, 1.2.0, 1.3.0-beta.1).
+# The release tag is the package version, with or without a leading "v" (v1.2.0, 1.2.0, 1.3.0-beta.1). It must
+# match <Version> in both .csproj files, and a release marked "Set as a pre-release" on GitHub must have a
+# pre-release suffix (1.3.0-beta.1) while a full release must not, so a pre-release can't reach nuget.org as stable.
 # The packages are uploaded as a workflow artifact, attached to the release and pushed to nuget.org with
 # trusted publishing: no stored API key, the NuGet/login action trades this run's GitHub OIDC token for a
 # short-lived one. That needs a trusted publishing policy on nuget.org for this repository and workflow file
@@ -35,12 +37,32 @@ jobs:
         id: version
         env:
           TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
           version="${TAG#v}"
           if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Release tag '$TAG' is not a version (expected e.g. v1.2.0 or 1.2.0-beta.1)."
             exit 1
           fi
+
+          # NuGet treats a version as a pre-release only if it has a suffix, so the GitHub checkbox and the tag must agree.
+          core="${version%%+*}"
+          if [[ "$PRERELEASE" == "true" && "$core" != *-* ]]; then
+            echo "::error::The release is marked as a pre-release but '$TAG' has no pre-release suffix (e.g. v${core}-beta.1). nuget.org would list it as stable."
+            exit 1
+          fi
+          if [[ "$PRERELEASE" != "true" && "$core" == *-* ]]; then
+            echo "::error::'$TAG' is a pre-release version but the GitHub release is not marked as a pre-release."
+            exit 1
+          fi
+
+          for project in src/BlazorCrypto/BlazorCrypto.csproj src/BlazorCrypto.Messaging/BlazorCrypto.Messaging.csproj; do
+            declared="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' "$project")"
+            if [[ "$declared" != "$version" ]]; then
+              echo "::error::$project declares version '$declared' but the release tag is '$version'. Update <Version> before releasing."
+              exit 1
+            fi
+          done
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Set up .NET

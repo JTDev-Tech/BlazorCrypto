@@ -208,6 +208,13 @@ dotnet test --project tests/BlazorCrypto.BrowserTests
 
 Publishing a GitHub release runs [`release.yml`](.github/workflows/release.yml), which builds and tests, packs both packages (BlazorCrypto and BlazorCrypto.Messaging) with the release tag as the version (`v1.2.0`, `1.2.0` or `1.3.0-beta.1`), attaches the packages to the release and pushes them to nuget.org with [trusted publishing](https://learn.microsoft.com/nuget/nuget-org/trusted-publishing), so no API key is stored.
 
+Both packages are pre-release for now: their formats and APIs may still change. To release:
+
+1. Set `<Version>` in `src/BlazorCrypto/BlazorCrypto.csproj` and `src/BlazorCrypto.Messaging/BlazorCrypto.Messaging.csproj` to the new version, for example `0.3.0-beta.1`, and merge that.
+2. Create a GitHub release with the tag `v` plus that version (`v0.3.0-beta.1`). Tick **Set as a pre-release** when the version has a suffix, and only then.
+
+The workflow stops before publishing if the tag doesn't match `<Version>` in both projects, or if the pre-release checkbox and the tag's suffix disagree. NuGet lists a version without a suffix as stable, whatever the GitHub checkbox says.
+
 One-time setup:
 
 1. On nuget.org, add a trusted publishing policy for repository owner `JTDev-Tech`, repository `BlazorCrypto` and workflow file `release.yml`.

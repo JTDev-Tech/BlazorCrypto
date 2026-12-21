@@ -18,8 +18,9 @@
 
     <!-- NuGet package -->
     <PackageId>BlazorCrypto.Messaging</PackageId>
-    <Version>0.1.0</Version>
-    <Description>End-to-end encrypted messages between two parties for Blazor WebAssembly on .NET 10 and .NET 11, built on BlazorCrypto and the browser Web Crypto API.</Description>
+    <!-- The next release: release.yml checks that the release tag matches it. -->
+    <Version>0.3.0-beta.1</Version>
+    <Description>End-to-end encrypted messages, between two parties or a small group, for Blazor WebAssembly on .NET 10 and .NET 11, built on BlazorCrypto and the browser Web Crypto API.</Description>
     <PackageTags>blazor;webassembly;wasm;webcrypto;e2ee;end-to-end-encryption;messaging</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
