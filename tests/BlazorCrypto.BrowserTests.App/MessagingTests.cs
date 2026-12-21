@@ -632,6 +632,18 @@ internal sealed class MessagingTests(ICrypto crypto, CipherSuite suite)
         await Check.ThrowsAsync<MessageAuthenticationException>(() => messenger.RemoveRecipientAsync(hidden, Bob, Alice.PublicIdentity.Fingerprint));
         await Check.ThrowsAsync<MessageAuthenticationException>(() => messenger.RemoveRecipientAsync(sealedMessage.Data, Carol, Bob.PublicIdentity.Fingerprint));
         await Check.ThrowsAsync<ArgumentException>(() => messenger.RemoveRecipientAsync(sealedMessage.Data, Alice, new byte[31]));
+
+        // With the stanzas swapped in the stored bytes, Bob unwraps his key at Alice's position. Removing "Bob" by
+        // the signed list would then delete Alice's stanza, so it is refused.
+        byte[] data = sealedMessage.Data.ToArray();
+        int first = MessageFormat.HeaderLength(suite) + 1;
+        int stanza = MessageFormat.StanzaLength;
+        byte[] swapped =
+        [
+            .. data[..first], .. data[(first + stanza)..(first + (2 * stanza))], .. data[first..(first + stanza)], .. data[(first + (2 * stanza))..],
+        ];
+        await Check.ThrowsAsync<MessageAuthenticationException>(() => messenger.RemoveRecipientAsync(swapped, Bob, Bob.PublicIdentity.Fingerprint));
+        await Check.ThrowsAsync<MessageAuthenticationException>(() => messenger.RemoveRecipientAsync(swapped, Alice, Bob.PublicIdentity.Fingerprint));
     }
 
     private async Task RecipientLimits()

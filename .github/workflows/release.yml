@@ -40,18 +40,18 @@ jobs:
           PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
           version="${TAG#v}"
-          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Release tag '$TAG' is not a version (expected e.g. v1.2.0 or 1.2.0-beta.1)."
+          # No "+build" metadata: NuGet ignores it in a package's identity and file name, so two tags could make the same package.
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag '$TAG' is not a version (expected e.g. v1.2.0 or 1.2.0-beta.1, without +build metadata)."
             exit 1
           fi
 
           # NuGet treats a version as a pre-release only if it has a suffix, so the GitHub checkbox and the tag must agree.
-          core="${version%%+*}"
-          if [[ "$PRERELEASE" == "true" && "$core" != *-* ]]; then
-            echo "::error::The release is marked as a pre-release but '$TAG' has no pre-release suffix (e.g. v${core}-beta.1). nuget.org would list it as stable."
+          if [[ "$PRERELEASE" == "true" && "$version" != *-* ]]; then
+            echo "::error::The release is marked as a pre-release but '$TAG' has no pre-release suffix (e.g. v${version}-beta.1). nuget.org would list it as stable."
             exit 1
           fi
-          if [[ "$PRERELEASE" != "true" && "$core" == *-* ]]; then
+          if [[ "$PRERELEASE" != "true" && "$version" == *-* ]]; then
             echo "::error::'$TAG' is a pre-release version but the GitHub release is not marked as a pre-release."
             exit 1
           fi

@@ -535,6 +535,14 @@ public sealed class SecureMessenger : ISecureMessenger
         try
         {
             InnerMessage fields = MessageFormat.ParseInner(decrypted.Inner, opener.Suite, decrypted.RecipientCount);
+
+            // As when opening: the list must name the opener at the position of the stanza it opened, or the
+            // stanzas were moved and the list's positions can't be trusted to find the one to remove.
+            if (!fields.RecipientFingerprints[decrypted.RecipientIndex].Span.SequenceEqual(opener.PublicIdentity.Fingerprint.Span))
+            {
+                throw new MessageAuthenticationException("The message could not be authenticated.");
+            }
+
             int index = -1;
             for (int i = 0; i < fields.RecipientFingerprints.Count && index < 0; i++)
             {

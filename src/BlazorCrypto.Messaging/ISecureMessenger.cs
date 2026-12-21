@@ -117,6 +117,8 @@ public interface ISecureMessenger
     /// <exception cref="ArgumentException">
     /// The message wasn't sealed to <paramref name="fingerprint"/>, that recipient was already removed, or it is the last one left.
     /// </exception>
-    /// <exception cref="MessageAuthenticationException"><paramref name="opener"/> can't open the message.</exception>
+    /// <exception cref="MessageAuthenticationException">
+    /// <paramref name="opener"/> can't open the message, or its stanzas were moved so the recipient list doesn't line up.
+    /// </exception>
     Task<byte[]> RemoveRecipientAsync(ReadOnlyMemory<byte> sealedMessage, PrivateIdentity opener, ReadOnlyMemory<byte> fingerprint);
 }
