@@ -17,6 +17,9 @@ read or change them.
   non-extractable device key in IndexedDB, and backed up to your server behind a password, so a user can sign in
   on another device.
 
+**Pre-release:** the message format may still change between versions. Messages sealed with 0.2.0 can't be opened
+from 0.3.0 on, because 0.3.0 changed the format so recipients can be removed.
+
 Only works in Blazor WebAssembly. The full design, threat model and wire format are in
 [docs/messaging-design.md](https://github.com/JTDev-Tech/BlazorCrypto/blob/main/docs/messaging-design.md).
 
@@ -65,6 +68,23 @@ wrongly addressed message, `UnknownSenderException`, `MessageFormatException` an
 
 To check they have each other's real keys, two users compare `SafetyNumber.Compute(a, b)` (60 digits) out of band,
 for example in person or on a call.
+
+## Remove a recipient
+
+A message sealed to several recipients can lose one of them later, for example to hide it from one person while the
+others keep it, or to drop copies an identity can no longer open after its owner resets their keys. The result still
+opens, with a valid signature, for everyone else.
+
+```csharp
+// No keys needed (a server can do it): the position in the list it was sealed to, the sender last with IncludeSender.
+byte[] withoutBob = SealedMessage.RemoveRecipient(storedBytes, index: 1);
+IReadOnlyList<bool> stillThere = SealedMessage.GetRecipientPresence(withoutBob);   // [true, false, true]
+
+// Or by fingerprint, with the identity of anyone who can still open it.
+byte[] hidden = await Messenger.RemoveRecipientAsync(storedBytes, me, me.PublicIdentity.Fingerprint);
+```
+
+This deletes data rather than revoking access: someone who kept the earlier bytes or the content can still read it.
 
 ## Keep identities between visits
 

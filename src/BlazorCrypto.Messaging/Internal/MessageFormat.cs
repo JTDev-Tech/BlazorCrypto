@@ -54,15 +54,25 @@ internal static class MessageFormat
 
     public static int HeaderLength(CipherSuite suite) => HeaderPrefixLength + suite.AgreementKeyLength;
 
-    /// <summary>Everything before the ciphertext: header, one stanza per recipient and the content IV.</summary>
-    public static int EnvelopeLength(CipherSuite suite, int recipientCount) => HeaderLength(suite) + (recipientCount * StanzaLength) + IvLength;
+    /// <summary>The presence mask: one bit per recipient the message was sealed to, rounded up to whole bytes.</summary>
+    public static int MaskLength(int recipientCount) => (recipientCount + 7) / 8;
+
+    /// <summary>Everything before the ciphertext: header, presence mask, the stanzas still present and the content IV.</summary>
+    public static int EnvelopeLength(CipherSuite suite, int recipientCount, int presentCount) =>
+        HeaderLength(suite) + MaskLength(recipientCount) + (presentCount * StanzaLength) + IvLength;
+
+    /// <summary>The envelope of a message with every recipient still present.</summary>
+    public static int EnvelopeLength(CipherSuite suite, int recipientCount) => EnvelopeLength(suite, recipientCount, recipientCount);
 
     /// <summary>message id, sent at, sender fingerprint, signature and the recipient fingerprints.</summary>
     public static int InnerFixedLength(CipherSuite suite, int recipientCount) => RecipientsOffset(suite) + (recipientCount * FingerprintLength);
 
     /// <summary>The smallest possible sealed message of a suite with this many recipients.</summary>
-    public static int MinMessageLength(CipherSuite suite, int recipientCount = 1) =>
-        EnvelopeLength(suite, recipientCount) + InnerFixedLength(suite, recipientCount) + MinBodyLength + TagLength;
+    public static int MinMessageLength(CipherSuite suite, int recipientCount = 1) => MinMessageLength(suite, recipientCount, recipientCount);
+
+    /// <summary>The smallest possible sealed message with <paramref name="presentCount"/> of its recipients still present.</summary>
+    public static int MinMessageLength(CipherSuite suite, int recipientCount, int presentCount) =>
+        EnvelopeLength(suite, recipientCount, presentCount) + InnerFixedLength(suite, recipientCount) + MinBodyLength + TagLength;
 
     public static byte[] BuildHeader(CipherSuite suite, int recipientCount, ReadOnlySpan<byte> ephemeralPublicKey)
     {
@@ -85,10 +95,24 @@ internal static class MessageFormat
         return header;
     }
 
-    /// <summary>Reads and checks the header at the start of a sealed message.</summary>
-    /// <exception cref="MessageFormatException">Unknown version, non-zero flags, a bad recipient count or too short.</exception>
+    /// <summary>A presence mask with the first <paramref name="recipientCount"/> bits set.</summary>
+    public static byte[] BuildMask(int recipientCount)
+    {
+        byte[] mask = new byte[MaskLength(recipientCount)];
+        for (int i = 0; i < recipientCount; i++)
+        {
+            mask[i / 8] |= (byte)(1 << (i % 8));
+        }
+
+        return mask;
+    }
+
+    /// <summary>Reads and checks the header and presence mask at the start of a sealed message.</summary>
+    /// <exception cref="MessageFormatException">
+    /// Unknown version, non-zero flags, a bad recipient count, a bad presence mask or too short.
+    /// </exception>
     /// <exception cref="UnsupportedSuiteException">Unknown suite.</exception>
-    public static (CipherSuite Suite, int RecipientCount) ParseHeader(ReadOnlySpan<byte> message)
+    public static Envelope ParseEnvelope(ReadOnlySpan<byte> message)
     {
         if (message.Length < HeaderPrefixLength)
         {
@@ -112,13 +136,75 @@ internal static class MessageFormat
             throw new MessageFormatException($"The message has {recipientCount} recipients; it must have 1 to {MaxRecipients}.");
         }
 
-        if (message.Length < MinMessageLength(suite, recipientCount))
+        int headerLength = HeaderLength(suite);
+        int maskLength = MaskLength(recipientCount);
+        if (message.Length < headerLength + maskLength)
         {
             throw new MessageFormatException("The message is too short.");
         }
 
-        return (suite, recipientCount);
+        ReadOnlySpan<byte> mask = message.Slice(headerLength, maskLength);
+        var present = new List<int>(recipientCount);
+        for (int i = 0; i < maskLength * 8; i++)
+        {
+            if ((mask[i / 8] & (1 << (i % 8))) == 0)
+            {
+                continue;
+            }
+
+            if (i >= recipientCount)
+            {
+                throw new MessageFormatException("The presence mask marks a recipient the message doesn't have.");
+            }
+
+            present.Add(i);
+        }
+
+        if (present.Count == 0)
+        {
+            throw new MessageFormatException("Every recipient has been removed from the message.");
+        }
+
+        if (message.Length < MinMessageLength(suite, recipientCount, present.Count))
+        {
+            throw new MessageFormatException("The message is too short.");
+        }
+
+        return new Envelope(suite, recipientCount, [.. present]);
     }
+
+    /// <summary>
+    /// Removes the stanza of the recipient at <paramref name="index"/> (in the order the message was sealed to) and
+    /// clears its bit in the presence mask. Needs no keys: the stanzas and the mask are not signed (section 6.5).
+    /// </summary>
+    public static byte[] RemoveRecipient(ReadOnlySpan<byte> message, int index)
+    {
+        Envelope envelope = ParseEnvelope(message);
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        if (index >= envelope.RecipientCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(index), index, $"The message has {envelope.RecipientCount} recipients.");
+        }
+
+        int position = Array.IndexOf(envelope.PresentIndices, index);
+        if (position < 0)
+        {
+            throw new ArgumentException($"The recipient at {index} has already been removed.", nameof(index));
+        }
+
+        if (envelope.PresentIndices.Length == 1)
+        {
+            throw new ArgumentException("This is the message's only remaining recipient: delete the message instead.", nameof(index));
+        }
+
+        int stanzaOffset = envelope.StanzaOffset(position);
+        byte[] result = [.. message[..stanzaOffset], .. message[(stanzaOffset + StanzaLength)..]];
+        result[envelope.HeaderLength + (index / 8)] &= (byte)~(1 << (index % 8));
+        return result;
+    }
+
+    /// <summary>The content's associated data: <c>header || content IV</c>. Leaves out the mask and stanzas, like the signature.</summary>
+    public static byte[] ContentAad(ReadOnlySpan<byte> header, ReadOnlySpan<byte> contentIv) => [.. header, .. contentIv];
 
     public static byte[] HkdfSalt(ReadOnlySpan<byte> ephemeralPublicKey, ReadOnlySpan<byte> recipientAgreementKey) =>
         [.. ephemeralPublicKey, .. recipientAgreementKey];
@@ -179,11 +265,12 @@ internal static class MessageFormat
     }
 
     /// <summary>
-    /// <c>"BlazorCrypto.Messaging/v1/sign" || envelope || recipient fingerprints || sender fingerprint || message id || sent at || SHA-256(body)</c>,
-    /// where the envelope is the header, the stanzas and the content IV.
+    /// <c>"BlazorCrypto.Messaging/v1/sign" || header || content IV || recipient fingerprints || sender fingerprint || message id || sent at || SHA-256(body)</c>.
+    /// The presence mask and stanzas are left out, so a recipient's stanza can be removed (section 6.5).
     /// </summary>
     public static byte[] BuildSignedData(
-        ReadOnlySpan<byte> envelope,
+        ReadOnlySpan<byte> header,
+        ReadOnlySpan<byte> contentIv,
         ReadOnlySpan<byte> recipientFingerprints,
         ReadOnlySpan<byte> senderFingerprint,
         ReadOnlySpan<byte> messageId,
@@ -192,7 +279,7 @@ internal static class MessageFormat
     {
         Span<byte> sentAtBytes = stackalloc byte[SentAtLength];
         BinaryPrimitives.WriteInt64BigEndian(sentAtBytes, sentAt);
-        return [.. SignLabel, .. envelope, .. recipientFingerprints, .. senderFingerprint, .. messageId, .. sentAtBytes, .. bodyHash];
+        return [.. SignLabel, .. header, .. contentIv, .. recipientFingerprints, .. senderFingerprint, .. messageId, .. sentAtBytes, .. bodyHash];
     }
 
     /// <summary>Parses the decrypted inner plaintext. Does not verify the signature.</summary>
@@ -305,3 +392,20 @@ internal sealed record InnerMessage(
     ReadOnlyMemory<byte> Body,
     ReadOnlyMemory<byte> Content,
     IReadOnlyList<ReadOnlyMemory<byte>> Attachments);
+
+/// <summary>The parsed start of a sealed message (section 6.1).</summary>
+/// <param name="Suite">The cipher suite.</param>
+/// <param name="RecipientCount">How many recipients the message was sealed to, removed ones included.</param>
+/// <param name="PresentIndices">The indexes, in sealing order, of the recipients whose stanzas are still present.</param>
+internal sealed record Envelope(CipherSuite Suite, int RecipientCount, int[] PresentIndices)
+{
+    public int HeaderLength => MessageFormat.HeaderLength(Suite);
+
+    public int Length => MessageFormat.EnvelopeLength(Suite, RecipientCount, PresentIndices.Length);
+
+    /// <summary>Where the content IV starts.</summary>
+    public int IvOffset => Length - MessageFormat.IvLength;
+
+    /// <summary>Where the stanza at <paramref name="position"/> among the present ones starts.</summary>
+    public int StanzaOffset(int position) => HeaderLength + MessageFormat.MaskLength(RecipientCount) + (position * MessageFormat.StanzaLength);
+}

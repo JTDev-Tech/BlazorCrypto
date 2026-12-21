@@ -70,6 +70,8 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
     private static string[] Recipients(JsonElement vector) =>
         [.. vector.GetProperty("recipients").EnumerateArray().Select(r => r.GetString()!)];
 
+    private static int[] Removed(JsonElement vector) => [.. vector.GetProperty("removed").EnumerateArray().Select(r => r.GetInt32())];
+
     private async Task Open()
     {
         using PrivateIdentity bob = await ImportIdentityAsync(Vectors.GetProperty("recipient"));
@@ -80,13 +82,18 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
         {
             string name = vector.GetProperty("name").GetString()!;
             string[] recipients = Recipients(vector);
-            if (!recipients.Contains("sender"))
+            int[] removed = Removed(vector);
+            bool[] presence = [.. SealedMessage.GetRecipientPresence(Hex(vector, "sealed"))];
+            Check.True(presence.SequenceEqual(recipients.Select((_, i) => !removed.Contains(i))), $"{name}: recipient presence");
+
+            // Anyone not a present recipient can't open it.
+            foreach (string party in parties.Keys.Where(p => !recipients.Where((_, i) => !removed.Contains(i)).Contains(p)))
             {
                 await Check.ThrowsAsync<MessageAuthenticationException>(() =>
-                    Messenger().OpenAsync(Hex(vector, "sealed"), new RawSerializer(), aliceKeys, alice));
+                    Messenger().OpenAsync(Hex(vector, "sealed"), new RawSerializer(), parties[party], alice));
             }
 
-            foreach (string party in recipients)
+            foreach (string party in recipients.Where((_, i) => !removed.Contains(i)))
             {
                 OpenedMessage<Raw> opened = await Messenger().OpenAsync(Hex(vector, "sealed"), new RawSerializer(), parties[party], alice);
                 Check.Equal(recipients.Length, opened.RecipientFingerprints.Count, $"{name} as {party}: recipient count");
@@ -146,7 +153,14 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
             Check.True(recipients.SkipLast(includeSender ? 1 : 0).All(r => r == "recipient"), $"{name}: recipient list");
             SealedMessage sealedMessage = await messenger.SealAsync(
                 message, new RawSerializer(), alice, bob.PublicIdentity, new SealOptions { Padding = padding, IncludeSender = includeSender });
+            int[] removed = Removed(vector);
+            foreach (int index in removed)
+            {
+                sealedMessage = sealedMessage.WithoutRecipient(index);
+            }
+
             byte[] actual = sealedMessage.Data.ToArray();
+            PrivateIdentity opener = removed.Contains(0) ? alice : bob;
 
             if (suite == CipherSuite.X25519Ed25519)
             {
@@ -157,15 +171,15 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
 
             // Web Crypto's ECDSA signatures are randomized: everything but the signature must match.
             Check.Equal(expected.Length, actual.Length, $"{name}: sealed length");
-            int envelopeLength = MessageFormat.EnvelopeLength(suite, recipients.Length);
+            int envelopeLength = MessageFormat.EnvelopeLength(suite, recipients.Length, recipients.Length - removed.Length);
             Check.Bytes(expected.AsMemory(0, envelopeLength), actual.AsMemory(0, envelopeLength), $"{name}: envelope");
-            (_, _, byte[] expectedInner) = await messenger.DecryptAsync(expected, bob);
-            (_, _, byte[] actualInner) = await messenger.DecryptAsync(actual, bob);
+            byte[] expectedInner = (await messenger.DecryptAsync(expected, opener)).Inner;
+            byte[] actualInner = (await messenger.DecryptAsync(actual, opener)).Inner;
             Range signature = MessageFormat.SignatureOffset..MessageFormat.RecipientsOffset(suite);
             expectedInner.AsSpan(signature).Clear();
             actualInner.AsSpan(signature).Clear();
             Check.Bytes(expectedInner, actualInner, $"{name}: inner plaintext outside the signature");
-            await messenger.OpenAsync(actual, new RawSerializer(), bob, alice.PublicIdentity);
+            await messenger.OpenAsync(actual, new RawSerializer(), opener, alice.PublicIdentity);
         }
     }
 

@@ -13,14 +13,20 @@ public class MessageFormatTests
     {
         Assert.Equal(36, MessageFormat.HeaderLength(Suite));
         Assert.Equal(48, MessageFormat.StanzaLength);
+        Assert.Equal(1, MessageFormat.MaskLength(1));
+        Assert.Equal(1, MessageFormat.MaskLength(8));
+        Assert.Equal(2, MessageFormat.MaskLength(9));
+        Assert.Equal(8, MessageFormat.MaskLength(64));
 
-        // One recipient: 36 header + 48 stanza + 12 IV, then 120 fixed + 32 fingerprint, 6 framing and 16 tag
-        // = 270 bytes of overhead (section 6.6). Each further recipient adds a stanza and a fingerprint: 80 bytes.
-        Assert.Equal(96, MessageFormat.EnvelopeLength(Suite, 1));
+        // One recipient: 36 header + 1 mask + 48 stanza + 12 IV, then 120 fixed + 32 fingerprint, 6 framing and
+        // 16 tag = 271 bytes of overhead (section 6.7). Each further recipient adds a stanza and a fingerprint: 80
+        // bytes (plus a mask byte every 8 recipients). A removed recipient's stanza is gone: 48 bytes less.
+        Assert.Equal(97, MessageFormat.EnvelopeLength(Suite, 1));
         Assert.Equal(152, MessageFormat.InnerFixedLength(Suite, 1));
-        Assert.Equal(270, MessageFormat.MinMessageLength(Suite));
-        Assert.Equal(350, MessageFormat.MinMessageLength(Suite, 2));
-        Assert.Equal(303, MessageFormat.MinMessageLength(CipherSuite.P256));
+        Assert.Equal(271, MessageFormat.MinMessageLength(Suite));
+        Assert.Equal(351, MessageFormat.MinMessageLength(Suite, 2));
+        Assert.Equal(303, MessageFormat.MinMessageLength(Suite, 2, 1));
+        Assert.Equal(304, MessageFormat.MinMessageLength(CipherSuite.P256));
     }
 
     [Fact]
@@ -28,7 +34,17 @@ public class MessageFormatTests
     {
         byte[] header = MessageFormat.BuildHeader(Suite, 2, TestIdentities.Sequence(1, 32));
         Assert.Equal([0x01, 0x01, 0x00, 0x02, .. TestIdentities.Sequence(1, 32)], header);
-        Assert.Equal((Suite, 2), MessageFormat.ParseHeader([.. header, .. new byte[350 - 36]]));
+        Assert.Equal([0x03], MessageFormat.BuildMask(2));
+        Assert.Equal([0xff, 0x01], MessageFormat.BuildMask(9));
+
+        Envelope envelope = MessageFormat.ParseEnvelope([.. header, 0x03, .. new byte[351 - 37]]);
+        Assert.Equal(Suite, envelope.Suite);
+        Assert.Equal(2, envelope.RecipientCount);
+        Assert.Equal([0, 1], envelope.PresentIndices);
+        Assert.Equal(37, envelope.StanzaOffset(0));
+        Assert.Equal(85, envelope.StanzaOffset(1));
+        Assert.Equal(133, envelope.IvOffset);
+        Assert.Equal(145, envelope.Length);
     }
 
     [Theory]
@@ -39,22 +55,67 @@ public class MessageFormatTests
         Assert.Throws<SecureMessagingException>(() => MessageFormat.BuildHeader(Suite, recipients, new byte[keyLength]));
 
     [Fact]
-    public void ParseHeader_RejectsBadHeaders()
+    public void ParseEnvelope_RejectsBadInput()
     {
-        byte[] message = [0x01, 0x01, 0x00, 0x01, .. new byte[266]];
-        Assert.Equal((Suite, 1), MessageFormat.ParseHeader(message));
+        byte[] message = [0x01, 0x01, 0x00, 0x01, .. new byte[32], 0x01, .. new byte[234]];
+        Assert.Equal(271, message.Length);
+        Assert.Equal([0], MessageFormat.ParseEnvelope(message).PresentIndices);
 
-        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseHeader(message.AsSpan(0, 3)));
-        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseHeader(message.AsSpan(0, 269)));
-        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseHeader(With(message, 0, 0x02)));
-        Assert.Throws<UnsupportedSuiteException>(() => MessageFormat.ParseHeader(With(message, 1, 0x09)));
-        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseHeader(With(message, 2, 0x01)));
-        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseHeader(With(message, 3, 0)));
-        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseHeader(With(message, 3, 65)));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(message.AsSpan(0, 3)));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(message.AsSpan(0, 36)));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(message.AsSpan(0, 270)));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(With(message, 0, 0x02)));
+        Assert.Throws<UnsupportedSuiteException>(() => MessageFormat.ParseEnvelope(With(message, 1, 0x09)));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(With(message, 2, 0x01)));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(With(message, 3, 0)));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(With(message, 3, 65)));
 
-        // Two recipients need 80 more bytes.
-        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseHeader(With(message, 3, 2)));
-        Assert.Equal((Suite, 2), MessageFormat.ParseHeader([.. With(message, 3, 2), .. new byte[80]]));
+        // The mask: no recipient left, or a bit past the recipient count.
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(With(message, 36, 0x00)));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(With(message, 36, 0x03)));
+
+        // Two recipients need 80 more bytes; with only the second still present, 32 more.
+        byte[] two = With(message, 3, 2);
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(two));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(With(two, 36, 0x03)));
+        Assert.Equal([0, 1], MessageFormat.ParseEnvelope([.. With(two, 36, 0x03), .. new byte[80]]).PresentIndices);
+        Assert.Equal([1], MessageFormat.ParseEnvelope([.. With(two, 36, 0x02), .. new byte[32]]).PresentIndices);
+    }
+
+    [Fact]
+    public void RemoveRecipient_DropsTheStanzaAndClearsItsBit()
+    {
+        // Three recipients; stanza i is filled with byte 0xa0 + i, the IV and ciphertext with 0xee.
+        byte[] header = MessageFormat.BuildHeader(Suite, 3, TestIdentities.Sequence(1, 32));
+        byte[] rest = [.. Enumerable.Repeat((byte)0xee, 12 + 120 + (3 * 32) + 6 + 16)];
+        byte[] message = [.. header, 0x07, .. Stanza(0), .. Stanza(1), .. Stanza(2), .. rest];
+
+        byte[] withoutMiddle = MessageFormat.RemoveRecipient(message, 1);
+        Assert.Equal([.. header, 0x05, .. Stanza(0), .. Stanza(2), .. rest], withoutMiddle);
+        Assert.Equal([true, false, true], SealedMessage.GetRecipientPresence(withoutMiddle));
+
+        byte[] onlyLast = MessageFormat.RemoveRecipient(withoutMiddle, 0);
+        Assert.Equal([.. header, 0x04, .. Stanza(2), .. rest], onlyLast);
+        Assert.Equal([2], MessageFormat.ParseEnvelope(onlyLast).PresentIndices);
+
+        Assert.Throws<ArgumentException>(() => MessageFormat.RemoveRecipient(withoutMiddle, 1));
+        Assert.Throws<ArgumentException>(() => MessageFormat.RemoveRecipient(onlyLast, 2));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MessageFormat.RemoveRecipient(message, 3));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MessageFormat.RemoveRecipient(message, -1));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.RemoveRecipient(message.AsSpan(0, 100), 0));
+
+        static byte[] Stanza(int i) => [.. Enumerable.Repeat((byte)(0xa0 + i), MessageFormat.StanzaLength)];
+    }
+
+    [Fact]
+    public void RemoveRecipient_UsesTheSecondMaskByteFromTheNinthRecipient()
+    {
+        byte[] header = MessageFormat.BuildHeader(Suite, 9, TestIdentities.Sequence(1, 32));
+        byte[] message = [.. header, 0xff, 0x01, .. new byte[(9 * 48) + 12 + 120 + (9 * 32) + 6 + 16]];
+        byte[] removed = MessageFormat.RemoveRecipient(message, 8);
+        Assert.Equal([0xff, 0x00], removed.AsSpan(36, 2).ToArray());
+        Assert.Equal(message.Length - 48, removed.Length);
+        Assert.Equal([0, 1, 2, 3, 4, 5, 6, 7], MessageFormat.ParseEnvelope(removed).PresentIndices);
     }
 
     [Fact]
@@ -163,8 +224,9 @@ public class MessageFormatTests
     [Fact]
     public void SignedData_MatchesTheDesign()
     {
-        byte[] signed = MessageFormat.BuildSignedData([1, 2], [3], [4], [5], 0x0102030405060708, [6, 7]);
-        Assert.Equal([.. "BlazorCrypto.Messaging/v1/sign"u8, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 6, 7, 8, 6, 7], signed);
+        byte[] signed = MessageFormat.BuildSignedData([1, 2], [9], [3], [4], [5], 0x0102030405060708, [6, 7]);
+        Assert.Equal([.. "BlazorCrypto.Messaging/v1/sign"u8, 1, 2, 9, 3, 4, 5, 1, 2, 3, 4, 5, 6, 7, 8, 6, 7], signed);
+        Assert.Equal([1, 2, 9], MessageFormat.ContentAad([1, 2], [9]));
     }
 
     // Reference values computed with the formula from https://lbarman.ch/blog/padme/.
