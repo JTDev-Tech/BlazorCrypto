@@ -143,7 +143,7 @@ def seal(suite, sender: Identity, recipients: list, case: dict) -> bytes:
     content_key, content_iv = case["contentKey"], case["contentIv"]
 
     # 6.1 header and presence mask, then 6.2: one stanza per recipient wrapping the content key, then the content IV.
-    header = bytes([VERSION, suite.id, 0x00, len(recipients)]) + ephemeral_public
+    header = bytes([VERSION, suite.id, case.get("flags", 0x00), len(recipients)]) + ephemeral_public
     mask = bytearray((len(recipients) + 7) // 8)
     for i in range(len(recipients)):
         mask[i // 8] |= 1 << (i % 8)
@@ -300,6 +300,43 @@ def suite_vectors(suite) -> dict:
             "sealed": sealed.hex(),
         })
 
+    # 6.8: Bob discloses the to-recipient-and-sender message to a moderator. The key message is an ordinary sealed
+    # message from Bob to the moderator, flagged 0x01, whose content is 0x01 || content key || SHA-256(original).
+    moderator = Identity(suite, "moderator")
+    disclosed_case = next(c for c in cases if c["name"] == "to-recipient-and-sender")
+    disclosed = seal(suite, alice, [parties[r] for r in disclosed_case["recipients"]], disclosed_case)
+    header_length = 4 + len(alice.agreement_public)
+    mask_length = (len(disclosed_case["recipients"]) + 7) // 8
+    stanzas_length = len(disclosed_case["recipients"]) * (32 + 16)
+    original = disclosed[:header_length] + disclosed[header_length + mask_length + stanzas_length:]
+    key_case = {
+        "name": "disclosure",
+        "flags": 0x01,
+        "content": bytes([0x01]) + disclosed_case["contentKey"] + hashlib.sha256(original).digest(),
+        "attachments": [],
+        "padding": "None",
+        "messageId": seed(f"{suite.name}/disclosure/message-id")[:16],
+        "sentAt": 1_766_000_456_789,
+        "contentKey": seed(f"{suite.name}/disclosure/content-key"),
+        "contentIv": seed(f"{suite.name}/disclosure/content-iv")[:12],
+    }
+    key_message = seal(suite, bob, [moderator], key_case)
+    disclosure_ephemeral = suite.agreement_key(f"{suite.name}/disclosure/ephemeral")
+    disclosure = {
+        "message": disclosed_case["name"],
+        "discloser": "recipient",
+        "moderator": moderator.to_json(),
+        "contentKey": key_case["contentKey"].hex(),
+        "contentIv": key_case["contentIv"].hex(),
+        "disclosureId": key_case["messageId"].hex(),
+        "disclosedAt": key_case["sentAt"],
+        "ephemeralPublicKey": suite.public_bytes(disclosure_ephemeral).hex(),
+        "ephemeralPrivateKeyPkcs8": pkcs8(disclosure_ephemeral).hex(),
+        "original": original.hex(),
+        "keyMessage": key_message.hex(),
+        "package": (bytes([0xD1]) + struct.pack(">I", len(key_message)) + key_message + original).hex(),
+    }
+
     return {
         "suite": suite.name,
         "suiteId": suite.id,
@@ -309,13 +346,14 @@ def suite_vectors(suite) -> dict:
         "messages": messages,
         "passwordBackup": password_backup(alice, f"{suite.name}/password"),
         "pinProtected": pin_protected(alice, f"{suite.name}/pin"),
+        "disclosure": disclosure,
     }
 
 
 def main():
     vectors = {
         "description": "Fixed test vectors for BlazorCrypto.Messaging v1 (docs/messaging-design.md). "
-                       "Messages are sealed by the sender to the parties in recipients, in that order, then the recipients at the positions in removed are removed. Byte strings are hex, except "
+                       "Messages are sealed by the sender to the parties in recipients, in that order, then the recipients at the positions in removed are removed. disclosure is the recipient disclosing the named message to moderator (section 6.8). Byte strings are hex, except "
                        "publicIdentity and blob, which are base64url without padding as the library writes them. "
                        "Ed25519 and these RFC 6979 ECDSA signatures are deterministic; Web Crypto's ECDSA is not, "
                        "so a P-256 message sealed in a browser differs from these in its signature and ciphertext.",

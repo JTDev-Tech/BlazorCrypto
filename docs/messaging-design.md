@@ -246,7 +246,7 @@ All integers are big-endian. `||` is concatenation.
 SealedMessage = envelope || AES-256-GCM(content key, content iv, aad = header || content iv, plaintext = inner)   (16-byte tag at the end)
 
 envelope      = header || presence mask || stanza * (recipients still present) || content iv (12)
-header        = version (1, = 0x01) || suite (1) || flags (1, = 0x00) || recipient count (1, 1..64)
+header        = version (1, = 0x01) || suite (1) || flags (1, 0x00; 0x01 for a disclosure key message) || recipient count (1, 1..64)
              || ephemeral agreement public key (32 | 65)
 presence mask = ceil(recipient count / 8) bytes; bit i (byte i / 8, value 1 << (i % 8)) is set while recipient i's
                 stanza is present
@@ -265,8 +265,8 @@ recipient costs one key agreement and 48 bytes, not a second copy of the content
   which is cheap. The position of the stanza that opens tells the recipient its index in the signed recipient list.
 - Each stanza is bound to the header, and the content to the header and content IV, so changing the version, suite,
   flags, count, ephemeral key or IV makes opening fail. The mask and stanzas are deliberately **not** bound to the
-  content or the signature, so a recipient can be removed later (section 6.5). Non-zero flags are rejected in v1;
-  they are reserved for later options.
+  content or the signature, so a recipient can be removed later (section 6.5). Flags are `0x00` for an ordinary message and
+  `0x01` for the key message of a disclosure (section 6.8); other values are rejected and reserved for later options.
 - More than 64 recipients is refused when sealing and when opening.
 
 ### 6.2 Key derivation
@@ -371,6 +371,59 @@ sender can also open is 351 bytes larger than its content. Removing a recipient 
 Suite 2's ephemeral key is 65 bytes, so its header is 69 bytes and the one-recipient overhead is **304 bytes**; its
 signatures are 64 bytes too (IEEE P1363 `r || s`, as Web Crypto produces them).
 
+### 6.8 Disclosing a message to a third party
+
+A recipient can show a message they received to someone else, such as a moderator, in a way that person can check:
+the content really is what the original sender signed, sent to the recipients it lists, and the one handing it
+over was one of them. The discloser hands over the message's content key, never their private key, so only that
+one message is revealed.
+
+```
+DisclosurePackage = marker (1, = 0xD1) || key message length (4, big-endian, 1..16384) || key message || original
+
+original     = header || content iv || ciphertext       (the disclosed message without its mask and stanzas)
+key message  = an ordinary sealed message (6.1-6.4) from the discloser to the package's recipients, with
+               flags = 0x01 and the content 0x01 (version) || content key (32) || SHA-256(original) (32)
+```
+
+- `ISecureMessenger.DiscloseAsync(sealedMessage, discloser, recipients)` opens the message with the discloser's
+  identity, checks that the signed recipient list names the discloser at its stanza's position, and seals the
+  content key and the original's hash to the recipients. The caller never sees the key. It does not verify the
+  original sender's signature, so it needs no sender identity; the package's recipients do.
+- `OpenDisclosureAsync<T>(package, serializer, recipient, senders)` (or with an expected discloser and an expected
+  sender) opens the key message, which verifies the discloser's signature over the key and hash; compares the hash
+  with the original; decrypts the original with the key; checks that the discloser is in the original's signed
+  recipient list; then verifies the original sender's signature and deserializes. `OpenedDisclosure<T>` has the
+  message, its sender, ID, sent time and recipient fingerprints, and the discloser, disclosure ID and disclosure time.
+- The original leaves out the mask and stanzas, so a disclosure doesn't reveal the other recipients' wrapped keys,
+  and the same message discloses identically before and after a recipient is removed. A removed recipient can no
+  longer disclose it, since they no longer have a stanza.
+- The flag keeps the two kinds of message apart: `OpenAsync` rejects a key message (flags 0x01) and a package (first
+  byte 0xD1) with `MessageFormatException`, and `OpenDisclosureAsync` rejects an ordinary message. A key message
+  never carries attachments.
+- `SealOptions` apply to the key message, so `IncludeSender` lets the discloser open their own disclosure.
+
+What each check stops:
+
+| Attempt | Caught by |
+| --- | --- |
+| A random or wrong key | Decrypting the original fails its GCM tag. |
+| The key of one message paired with another | The hash in the key message doesn't match the original, or the original doesn't decrypt. |
+| An original changed by the discloser, re-encrypted under the key they know | The original sender's signature fails. |
+| A key handed over by someone who wasn't a recipient (a leaked key) | The discloser isn't in the original's signed recipient list. |
+| A changed package or key message | The key message's stanza, GCM tag or the discloser's signature. |
+
+What it does not do:
+
+- **Non-repudiation is the point.** A disclosure proves to anyone who opens it that the original sender signed the
+  content. That was already true of every message (section 2, "Deniability"); disclosing just makes
+  it checkable by a third party.
+- **Attachments are revealed too.** The whole message, including every attachment, is disclosed.
+- **It reveals the recipient list.** The package's recipients see every fingerprint the message was sealed to.
+- **It can't be taken back.** The package's recipients have the content key, and can disclose the message onwards
+  in the same way only if they were original recipients; anyone can still pass on the decrypted content itself.
+- **A key per message.** Every message has its own content key, so a disclosure reveals that one message only.
+
 ## 7. Serialization and attachments
 
 ```csharp
@@ -417,16 +470,21 @@ SealedMessage message = await messenger.SealAsync(new ChatMessage("hi", photo), 
     new SealOptions { IncludeSender = true });               // me can open it too, on any device
 SealedMessage group = await messenger.SealAsync(chat, AppJson.Default.ChatMessage, me, [bob, carol]);
 byte[] withoutCarol = SealedMessage.RemoveRecipient(group.Data, 1);     // no keys needed: position in [bob, carol]
+SealedDisclosure report = await messenger.DiscloseAsync(received, me, moderator);   // section 6.8
 await http.PostAsync(url, new ByteArrayContent(message.Data.ToArray()));
 
 // Receiving
 OpenedMessage<ChatMessage> opened = await messenger.OpenAsync(bytes, AppJson.Default.ChatMessage, me, contacts);
 // opened.Message, opened.Sender, opened.MessageId, opened.SentAt, opened.RecipientFingerprints
+
+// Moderating
+OpenedDisclosure<ChatMessage> shown = await messenger.OpenDisclosureAsync(report.Data, AppJson.Default.ChatMessage, moderatorIdentity, contacts);
+// shown.Message, shown.Sender, shown.Discloser, shown.RecipientFingerprints, …
 ```
 
 | Type | Role |
 | --- | --- |
-| `ISecureMessenger` / `SecureMessenger` | Entry point: create identities, seal messages to one or more recipients, open them, and remove a recipient by fingerprint. |
+| `ISecureMessenger` / `SecureMessenger` | Entry point: create identities, seal messages to one or more recipients, open them, remove a recipient by fingerprint, and disclose a message to a third party. |
 | `CipherSuite` | Suite ID and name; `IsSupportedAsync(subtle)` probes the browser. |
 | `PrivateIdentity` | The four `CryptoKey`s and their `PublicIdentity`; `IDisposable`. |
 | `PublicIdentity` | Plain data: `Suite`, `Fingerprint`, `ToBytes()`, `ToString()`, `Parse()`, equality. |
@@ -435,6 +493,7 @@ OpenedMessage<ChatMessage> opened = await messenger.OpenAsync(bytes, AppJson.Def
 | `SafetyNumber` | `Compute(a, b)` → 60-digit string. |
 | `SealedMessage` | `Data`, `MessageId`, `Suite`; base64url helpers; `WithoutRecipient`, `RemoveRecipient` and `GetRecipientPresence` (section 6.5). |
 | `OpenedMessage<T>` | `Message`, `Sender`, `MessageId`, `SentAt`, `RecipientFingerprints`. |
+| `SealedDisclosure`, `OpenedDisclosure<T>` | A disclosure package (`Data`, `DisclosureId`, `MessageId`, `Suite`) and what opening one returns (section 6.8). |
 | `IMessageSerializer<T>`, `JsonMessageSerializer<T>`, `Attachment`, `AttachmentCollection` | Serialization. |
 | `ISenderResolver` | Looks up a sender's `PublicIdentity` by fingerprint (the app's contact list). |
 | `IIdentityStore` | App-implemented storage for `PinProtectedIdentity` blobs on the device. |
@@ -449,10 +508,10 @@ All derive from `SecureMessagingException : CryptographicException`:
 
 | Exception | When |
 | --- | --- |
-| `MessageFormatException` | Unknown version, non-zero flags, a recipient count outside 1 to 64, a presence mask with no recipient or a bit past the count, a recipient listed twice, truncated or malformed data, non-zero padding, or over `MaxMessageSize`. |
+| `MessageFormatException` | Unknown version, unknown flags, a disclosure package or key message given to `OpenAsync` (or a message to `OpenDisclosureAsync`), a malformed disclosure package, a recipient count outside 1 to 64, a presence mask with no recipient or a bit past the count, a recipient listed twice, truncated or malformed data, non-zero padding, or over `MaxMessageSize`. |
 | `UnsupportedSuiteException` | Unknown suite ID, the suites of the sender and a recipient differ, or the browser lacks the suite's algorithms. |
-| `MessageAuthenticationException` | No stanza is for this identity (never sealed to it, or removed), AES-GCM decryption fails, the signed recipient list doesn't name this identity at its stanza's position, or the signature doesn't verify. These are deliberately not told apart. |
-| `UnknownSenderException` | The resolver returns no identity for the sender's fingerprint. |
+| `MessageAuthenticationException` | No stanza is for this identity (never sealed to it, or removed), AES-GCM decryption fails, the signed recipient list doesn't name this identity at its stanza's position, or the signature doesn't verify. For a disclosure also: the key doesn't match the original, or the discloser wasn't one of its recipients. These are deliberately not told apart, except that the last two have their own messages. |
+| `UnknownSenderException` | The resolver returns no identity for the sender's (or discloser's) fingerprint, or it isn't the expected one. |
 | `IncorrectPinException` | The PIN is wrong. Has `RemainingAttempts`. A changed blob fails the device-key layer first, as `MessageAuthenticationException`, and doesn't count as a wrong PIN. |
 | `PinAttemptsExceededException` | Too many wrong PINs: the device key was deleted. Restore from the password backup. |
 | `DeviceKeyNotFoundException` | The PIN blob's device key isn't on this device: another device's blob, or forgotten. |
@@ -482,14 +541,18 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
   still opening it with a valid signature, the removed one not, every changed byte, and the errors. For key protection: PIN and password round trips, wrong PIN
   and password, the attempt limit deleting the device key, a PIN blob failing on another device, tampering with
   every blob field, iteration counts outside the bounds being rejected before PBKDF2 runs, and changing the PIN and password.
+  For disclosure: a genuine package for one or more recipients, attachments, expected identities, after a recipient
+  is removed, a discloser who wasn't a recipient, a wrong or mismatched key, a forged original, every changed byte of
+  the package, and packages and messages mistaken for one another.
 - **Fixed test vectors**: [`test-vectors/messaging-v1.json`](test-vectors/messaging-v1.json), for both suites:
   identities with their private keys, fingerprints, the safety number, four sealed messages (text; attachments with
-  Padmé padding; one to the recipient and the sender; the same with the recipient removed), a password backup and a PIN blob with its device key. They are made by
+  Padmé padding; one to the recipient and the sender; the same with the recipient removed), a password backup, a PIN blob with its device key, and the recipient disclosing the message to a moderator. They are made by
   [`test-vectors/generate.py`](test-vectors/generate.py), a separate implementation of this document in Python, so
   checking the library against them compares two implementations. The browser tests open every vector as each of its recipients, unlock both
   blobs and, with internal hooks that inject the ephemeral key, content key, content IV and message ID (and a fixed
   `TimeProvider`), seal each message again: byte for byte for suite 1; for P-256 everything but the signature, since Web Crypto's ECDSA
-  signatures are randomized. Other implementations can check theirs against the same file.
+  signatures are randomized. The moderator opens the vector disclosure, and the library discloses the message again with the vector's
+  random values: byte for byte for suite 1; for P-256 the original and the key message's envelope. Other implementations can check theirs against the same file.
 
 ## 12. Milestones
 
@@ -500,6 +563,7 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 5. **Polish and release**: Padmé padding, test vectors, a two-party chat demo in the sample app, README, and packing the new package in `release.yml` (it ships with BlazorCrypto's version). **Done.** Padmé had come with milestone 1. It also added the `OpenAsync` overload that takes a `JsonTypeInfo<T>` and an expected sender.
 6. **Multiple recipients**: one message sealed to 1 to 64 recipients, with the content key wrapped per recipient and the signed recipient list; `SealOptions.IncludeSender` so the sender can open their own messages on other devices; `OpenedMessage<T>.RecipientFingerprints`. **Done.** It changed the v1 format before any release of the messaging package, so the version byte is still `0x01`.
 7. **Removing a recipient** ([#11](https://github.com/JTDev-Tech/BlazorCrypto/issues/11)): the presence mask, a signature and content associated data that leave out the stanzas, `SealedMessage.RemoveRecipient` / `WithoutRecipient` / `GetRecipientPresence` and `ISecureMessenger.RemoveRecipientAsync`. **Done.** This changed the v1 format again, after 0.2.0 shipped: messages sealed with 0.2.0 can't be opened by 0.3.0. The packages are pre-release (0.3.0-beta.1) while the format may still change.
+8. **Disclosure** ([#13](https://github.com/JTDev-Tech/BlazorCrypto/issues/13)): `DiscloseAsync`, `OpenDisclosureAsync`, `SealedDisclosure`, `OpenedDisclosure<T>`, the package format, flag `0x01` for key messages, tests and a test vector (section 6.8). **Done.** It adds to the v1 format without changing ordinary messages.
 
 ## 13. Open questions
 

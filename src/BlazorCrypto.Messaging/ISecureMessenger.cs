@@ -121,4 +121,86 @@ public interface ISecureMessenger
     /// <paramref name="opener"/> can't open the message, or its stanzas were moved so the recipient list doesn't line up.
     /// </exception>
     Task<byte[]> RemoveRecipientAsync(ReadOnlyMemory<byte> sealedMessage, PrivateIdentity opener, ReadOnlyMemory<byte> fingerprint);
+
+    /// <summary>Discloses a sealed message to one third party. See <see cref="DiscloseAsync(ReadOnlyMemory{byte}, PrivateIdentity, IReadOnlyList{PublicIdentity}, SealOptions?)"/>.</summary>
+    /// <param name="sealedMessage">The sealed message, as stored.</param>
+    /// <param name="discloser">Your identity: one of the message's remaining recipients.</param>
+    /// <param name="recipient">Who the disclosure is for, for example a moderator.</param>
+    /// <param name="options">Padding, or <see cref="SealOptions.IncludeSender"/> to keep a copy of the disclosure you can open.</param>
+    /// <returns>The disclosure package.</returns>
+    Task<SealedDisclosure> DiscloseAsync(ReadOnlyMemory<byte> sealedMessage, PrivateIdentity discloser, PublicIdentity recipient, SealOptions? options = null);
+
+    /// <summary>
+    /// Discloses a sealed message you received to people who were not its recipients, for example a moderator
+    /// handling a report, so they can read it and check that its sender really wrote it and sent it to you.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The package holds the message as its sender encrypted and signed it, plus that one message's content key,
+    /// sealed to <paramref name="recipients"/> and signed by you. The message itself isn't changed, and its other
+    /// recipients aren't told. Only this message is revealed: content keys are per message. Its attachments travel
+    /// inside it, so the package's recipients can read those too.
+    /// </para>
+    /// <para>
+    /// This is meant to be non-repudiable: the package's recipients can prove the sender signed the message, and that
+    /// you disclosed it. The original sender's signature isn't checked here (that needs their identity); the
+    /// package's recipients check it when they open it.
+    /// </para>
+    /// </remarks>
+    /// <param name="sealedMessage">The sealed message, as stored.</param>
+    /// <param name="discloser">Your identity: one of the message's remaining recipients.</param>
+    /// <param name="recipients">Who the disclosure is for: 1 to 64 identities in your suite.</param>
+    /// <param name="options">Padding, or <see cref="SealOptions.IncludeSender"/> to keep a copy of the disclosure you can open.</param>
+    /// <returns>The disclosure package.</returns>
+    /// <exception cref="MessageAuthenticationException"><paramref name="discloser"/> can't open the message.</exception>
+    Task<SealedDisclosure> DiscloseAsync(ReadOnlyMemory<byte> sealedMessage, PrivateIdentity discloser, IReadOnlyList<PublicIdentity> recipients, SealOptions? options = null);
+
+    /// <summary>
+    /// Opens a disclosure package and verifies both signatures: the discloser's on the package, and the original
+    /// sender's on the message. Also checks that the discloser was one of the message's recipients.
+    /// </summary>
+    /// <typeparam name="T">The disclosed message's type.</typeparam>
+    /// <param name="package">The package's bytes (<see cref="SealedDisclosure.Data"/>).</param>
+    /// <param name="serializer">Reads the disclosed message's content.</param>
+    /// <param name="recipient">Your identity: one of the package's recipients.</param>
+    /// <param name="senders">Finds both the discloser's and the original sender's identities by fingerprint.</param>
+    /// <returns>The disclosed message, its sender and recipients, and the discloser.</returns>
+    /// <exception cref="MessageAuthenticationException">
+    /// The package or the message was changed, the key doesn't belong to the message, a signature doesn't verify, or
+    /// the discloser wasn't one of the message's recipients.
+    /// </exception>
+    /// <exception cref="UnknownSenderException">The discloser or the original sender is not known.</exception>
+    /// <exception cref="MessageFormatException">Not a disclosure package, or malformed.</exception>
+    Task<OpenedDisclosure<T>> OpenDisclosureAsync<T>(ReadOnlyMemory<byte> package, IMessageSerializer<T> serializer, PrivateIdentity recipient, ISenderResolver senders);
+
+    /// <summary>Opens a disclosure package from a known discloser about a message from a known sender.</summary>
+    /// <typeparam name="T">The disclosed message's type.</typeparam>
+    /// <param name="package">The package's bytes.</param>
+    /// <param name="serializer">Reads the disclosed message's content.</param>
+    /// <param name="recipient">Your identity: one of the package's recipients.</param>
+    /// <param name="expectedDiscloser">The only discloser accepted; any other throws <see cref="UnknownSenderException"/>.</param>
+    /// <param name="expectedSender">The only original sender accepted; any other throws <see cref="UnknownSenderException"/>.</param>
+    /// <returns>The disclosed message, its sender and recipients, and the discloser.</returns>
+    Task<OpenedDisclosure<T>> OpenDisclosureAsync<T>(
+        ReadOnlyMemory<byte> package, IMessageSerializer<T> serializer, PrivateIdentity recipient, PublicIdentity expectedDiscloser, PublicIdentity expectedSender);
+
+    /// <summary>Opens a disclosure package whose message is JSON.</summary>
+    /// <typeparam name="T">The disclosed message's type.</typeparam>
+    /// <param name="package">The package's bytes.</param>
+    /// <param name="jsonTypeInfo">The source-generated JSON metadata for <typeparamref name="T"/>.</param>
+    /// <param name="recipient">Your identity: one of the package's recipients.</param>
+    /// <param name="senders">Finds both the discloser's and the original sender's identities by fingerprint.</param>
+    /// <returns>The disclosed message, its sender and recipients, and the discloser.</returns>
+    Task<OpenedDisclosure<T>> OpenDisclosureAsync<T>(ReadOnlyMemory<byte> package, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity recipient, ISenderResolver senders);
+
+    /// <summary>Opens a disclosure package whose message is JSON, from a known discloser about a message from a known sender.</summary>
+    /// <typeparam name="T">The disclosed message's type.</typeparam>
+    /// <param name="package">The package's bytes.</param>
+    /// <param name="jsonTypeInfo">The source-generated JSON metadata for <typeparamref name="T"/>.</param>
+    /// <param name="recipient">Your identity: one of the package's recipients.</param>
+    /// <param name="expectedDiscloser">The only discloser accepted.</param>
+    /// <param name="expectedSender">The only original sender accepted.</param>
+    /// <returns>The disclosed message, its sender and recipients, and the discloser.</returns>
+    Task<OpenedDisclosure<T>> OpenDisclosureAsync<T>(
+        ReadOnlyMemory<byte> package, JsonTypeInfo<T> jsonTypeInfo, PrivateIdentity recipient, PublicIdentity expectedDiscloser, PublicIdentity expectedSender);
 }
