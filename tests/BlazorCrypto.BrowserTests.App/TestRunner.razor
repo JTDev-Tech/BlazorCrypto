@@ -37,6 +37,7 @@ else
             .Concat(CipherSuite.All.SelectMany(suite => new ProtectionTests(Crypto, suite).All().Select(t => ($"protection [{suite}]: {t.Name}", t.Test))))
             .Concat(CipherSuite.All.SelectMany(suite => new DisclosureTests(Crypto, suite).All().Select(t => ($"disclosure [{suite}]: {t.Name}", t.Test))))
             .Concat(CipherSuite.All.SelectMany(suite => new HintTests(Crypto, suite).All().Select(t => ($"hints [{suite}]: {t.Name}", t.Test))))
+            .Concat(CipherSuite.All.SelectMany(suite => new RotationTests(Crypto, suite).All().Select(t => ($"rotation [{suite}]: {t.Name}", t.Test))))
             .Concat(CipherSuite.All.SelectMany(suite => new TestVectorTests(Crypto, suite).All().Select(t => ($"test vectors [{suite}]: {t.Name}", t.Test))));
         foreach (var (name, test) in tests)
         {

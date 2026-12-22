@@ -29,6 +29,8 @@ FINGERPRINT_LABEL = b"BlazorCrypto.Messaging/v1/fingerprint"
 SAFETY_NUMBER_LABEL = b"BlazorCrypto.Messaging/v1/safety-number"
 SEAL_LABEL = b"BlazorCrypto.Messaging/v1/seal"
 SIGN_LABEL = b"BlazorCrypto.Messaging/v1/sign"
+NEXT_KEYS_LABEL = b"BlazorCrypto.Messaging/v1/next-keys"
+ROTATION_LABEL = b"BlazorCrypto.Messaging/v1/rotation"
 P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 
 
@@ -99,14 +101,20 @@ class P256:
 
 
 class Identity:
-    def __init__(self, suite, name):
+    def __init__(self, suite, name, next_identity=None):
         self.suite = suite
         self.signing = suite.signing_key(f"{suite.name}/{name}/signing")
         self.agreement = suite.agreement_key(f"{suite.name}/{name}/agreement")
         self.signing_public = suite.public_bytes(self.signing)
         self.agreement_public = suite.public_bytes(self.agreement)
         # Section 4, "Encoding": version || suite || signing public key || agreement public key.
-        self.encoding = bytes([VERSION, suite.id]) + self.signing_public + self.agreement_public
+        self.keys_encoding = bytes([VERSION, suite.id]) + self.signing_public + self.agreement_public
+        if next_identity is None:
+            self.encoding = self.keys_encoding
+        else:
+            # Section 4.1: version 0x02 adds SHA-256(label || the next keys, encoded without a commitment).
+            commitment = hashlib.sha256(NEXT_KEYS_LABEL + next_identity.keys_encoding).digest()
+            self.encoding = bytes([0x02, suite.id]) + self.signing_public + self.agreement_public + commitment
         # Section 4, "Fingerprint and safety number".
         self.fingerprint = hashlib.sha256(FINGERPRINT_LABEL + self.encoding).digest()
 
@@ -213,6 +221,51 @@ def password_backup(identity: Identity, label: str) -> dict:
             + wrap(k, identity.signing, header, b"signing", seed(f"{label}/signing-iv")[:12])
             + wrap(k, identity.agreement, header, b"agreement", seed(f"{label}/agreement-iv")[:12]))
     return {"password": password, "iterations": iterations, "blob": b64url(blob)}
+
+
+def statement(kind: int, issued_at: int, identity: Identity, successor: bytes, signers: list) -> bytes:
+    """Section 4.2: version || kind || issued at || identity || successor || signatures."""
+    body = (bytes([0x01, kind]) + struct.pack(">q", issued_at)
+            + struct.pack(">H", len(identity.encoding)) + identity.encoding
+            + struct.pack(">H", len(successor)) + successor)
+    return body + b"".join(identity.suite.sign(signer.signing, ROTATION_LABEL + body) for signer in signers)
+
+
+def rotation_vectors(suite, fixed: Identity) -> dict:
+    """Sections 4.1 and 4.2: a chain rotating-0 -> rotating-1 (which commits to rotating-2), and revocations."""
+    issued_at = 1_766_000_678_901
+    r2 = Identity(suite, "rotating-2")
+    r1 = Identity(suite, "rotating-1", next_identity=r2)
+    r0 = Identity(suite, "rotating-0", next_identity=r1)
+
+    # The password backup of rotating-0 (5.3, 5.4) also holds its next keys, rotating-1's, after the salt.
+    label = f"{suite.name}/rotating-password"
+    password = "correct horse battery staple"
+    iterations = 100_000
+    salt = seed(f"{label}/salt")[:16]
+    header = (bytes([VERSION, 0x02]) + struct.pack(">H", len(r0.encoding)) + r0.encoding
+              + bytes([0x01]) + struct.pack(">I", iterations) + salt
+              + struct.pack(">H", len(r1.keys_encoding)) + r1.keys_encoding)
+    k = kek(password, salt, iterations)
+    blob = (header
+            + wrap(k, r0.signing, header, b"signing", seed(f"{label}/signing-iv")[:12])
+            + wrap(k, r0.agreement, header, b"agreement", seed(f"{label}/agreement-iv")[:12])
+            + wrap(k, r1.signing, header, b"next-signing", seed(f"{label}/next-signing-iv")[:12])
+            + wrap(k, r1.agreement, header, b"next-agreement", seed(f"{label}/next-agreement-iv")[:12]))
+
+    return {
+        "issuedAt": issued_at,
+        "rotating0": r0.to_json(),
+        "rotating1": r1.to_json(),
+        "rotating2": r2.to_json(),
+        # rotating-0 rotates to rotating-1, signed by both.
+        "rotate": statement(0x01, issued_at, r0, r1.encoding, [r0, r1]).hex(),
+        # rotating-1 is revoked, naming and signed by its committed keys, rotating-2's.
+        "revokeRotatable": statement(0x02, issued_at, r1, r2.keys_encoding, [r1, r2]).hex(),
+        # The sender, which isn't rotatable, revokes itself with its own key.
+        "revokeFixed": statement(0x02, issued_at, fixed, b"", [fixed]).hex(),
+        "passwordBackup": {"password": password, "iterations": iterations, "blob": b64url(blob)},
+    }
 
 
 def pin_protected(identity: Identity, label: str) -> dict:
@@ -367,13 +420,15 @@ def suite_vectors(suite) -> dict:
         "passwordBackup": password_backup(alice, f"{suite.name}/password"),
         "pinProtected": pin_protected(alice, f"{suite.name}/pin"),
         "disclosure": disclosure,
+        "rotation": rotation_vectors(suite, alice),
     }
 
 
 def main():
     vectors = {
         "description": "Fixed test vectors for BlazorCrypto.Messaging v1 (docs/messaging-design.md). "
-                       "Messages are sealed by the sender to the parties in recipients, in that order, then the recipients at the positions in removed are removed. disclosure is the recipient disclosing the named message to moderator (section 6.8). Byte strings are hex, except "
+                       "Messages are sealed by the sender to the parties in recipients, in that order, then the recipients at the positions in removed are removed. disclosure is the recipient disclosing the named message to moderator (section 6.8). "
+                       "rotation is a chain of rotatable identities with a rotation, two revocations and a backup (sections 4.1 and 4.2). Byte strings are hex, except "
                        "publicIdentity and blob, which are base64url without padding as the library writes them. "
                        "Ed25519 and these RFC 6979 ECDSA signatures are deterministic; Web Crypto's ECDSA is not, "
                        "so a P-256 message sealed in a browser differs from these in its signature and ciphertext.",

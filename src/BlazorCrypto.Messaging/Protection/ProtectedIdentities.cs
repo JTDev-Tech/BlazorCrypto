@@ -95,14 +95,21 @@ public sealed class PasswordProtectedIdentity
 {
     private readonly byte[] salt;
 
-    internal PasswordProtectedIdentity(PublicIdentity publicIdentity, int iterations, byte[] salt, WrappedKey signingKey, WrappedKey agreementKey)
+    internal PasswordProtectedIdentity(
+        PublicIdentity publicIdentity, int iterations, byte[] salt, WrappedKey signingKey, WrappedKey agreementKey, WrappedNextKeys? next = null)
     {
+        if (publicIdentity.IsRotatable != next is not null)
+        {
+            throw new MessageFormatException("A rotatable identity's backup holds its next keys, and only a rotatable identity's does.");
+        }
+
         PublicIdentity = publicIdentity;
         Iterations = iterations;
         this.salt = salt;
         SigningKey = signingKey;
         AgreementKey = agreementKey;
-        Header = BuildHeader(publicIdentity, iterations, salt);
+        Next = next;
+        Header = BuildHeader(publicIdentity, iterations, salt, next?.PublicKeys);
     }
 
     /// <summary>The identity's public half, readable without the password.</summary>
@@ -116,6 +123,9 @@ public sealed class PasswordProtectedIdentity
     internal WrappedKey SigningKey { get; }
 
     internal WrappedKey AgreementKey { get; }
+
+    /// <summary>A rotatable identity's next keys (section 4.1): only ever stored here, never in a PIN blob.</summary>
+    internal WrappedNextKeys? Next { get; }
 
     /// <summary>Everything before the wrapped keys: their associated data.</summary>
     internal byte[] Header { get; }
@@ -138,14 +148,27 @@ public sealed class PasswordProtectedIdentity
 
         int iterations = reader.ReadIterations();
         byte[] salt = reader.Read(ProtectionFormat.SaltLength).ToArray();
+        PublicIdentity? nextKeys = null;
+        if (identity.IsRotatable)
+        {
+            int length = BinaryPrimitives.ReadUInt16BigEndian(reader.Read(2));
+            nextKeys = PublicIdentity.FromBytes(reader.Read(length));
+            if (nextKeys.IsRotatable || !identity.CommitsTo(nextKeys))
+            {
+                throw new MessageFormatException("The backup's next keys are not the ones the identity committed to.");
+            }
+        }
+
         WrappedKey signing = reader.ReadWrappedKey();
         WrappedKey agreement = reader.ReadWrappedKey();
+        WrappedNextKeys? next = nextKeys is null ? null : new WrappedNextKeys(nextKeys, reader.ReadWrappedKey(), reader.ReadWrappedKey());
         reader.EnsureEnd();
-        return new PasswordProtectedIdentity(identity, iterations, salt, signing, agreement);
+        return new PasswordProtectedIdentity(identity, iterations, salt, signing, agreement, next);
     }
 
     /// <summary>Encodes the backup.</summary>
-    public byte[] ToBytes() => [.. Header, .. SigningKey.ToBytes(), .. AgreementKey.ToBytes()];
+    public byte[] ToBytes() =>
+        [.. Header, .. SigningKey.ToBytes(), .. AgreementKey.ToBytes(), .. Next?.SigningKey.ToBytes() ?? [], .. Next?.AgreementKey.ToBytes() ?? []];
 
     /// <summary>Decodes a backup written by <see cref="ToBase64Url"/>.</summary>
     /// <exception cref="MessageFormatException">The text is invalid.</exception>
@@ -155,13 +178,23 @@ public sealed class PasswordProtectedIdentity
     /// <summary>The base64url encoding of <see cref="ToBytes"/>.</summary>
     public string ToBase64Url() => Base64Url.EncodeToString(ToBytes());
 
-    internal static byte[] BuildHeader(PublicIdentity identity, int iterations, ReadOnlySpan<byte> salt)
+    internal static byte[] BuildHeader(PublicIdentity identity, int iterations, ReadOnlySpan<byte> salt, PublicIdentity? nextKeys = null)
     {
         Span<byte> count = stackalloc byte[4];
         BinaryPrimitives.WriteInt32BigEndian(count, iterations);
-        return [.. ProtectionFormat.HeaderStart(ProtectionFormat.KindPassword, identity), ProtectionFormat.KdfPbkdf2Sha256, .. count, .. salt];
+        byte[] next = [];
+        if (nextKeys is not null)
+        {
+            byte[] encoded = nextKeys.ToBytes();
+            next = [(byte)(encoded.Length >> 8), (byte)encoded.Length, .. encoded];
+        }
+
+        return [.. ProtectionFormat.HeaderStart(ProtectionFormat.KindPassword, identity), ProtectionFormat.KdfPbkdf2Sha256, .. count, .. salt, .. next];
     }
 }
+
+/// <summary>A rotatable identity's next keys in its password backup: their public half and the two wrapped private keys.</summary>
+internal sealed record WrappedNextKeys(PublicIdentity PublicKeys, WrappedKey SigningKey, WrappedKey AgreementKey);
 
 /// <summary>One <c>wrapKey</c> result: <c>IV (12) || length (2) || wrapKey output</c>.</summary>
 internal sealed record WrappedKey(byte[] Iv, byte[] Data)
@@ -193,6 +226,10 @@ internal static class ProtectionFormat
     public static ReadOnlySpan<byte> SigningRole => "signing"u8;
 
     public static ReadOnlySpan<byte> AgreementRole => "agreement"u8;
+
+    public static ReadOnlySpan<byte> NextSigningRole => "next-signing"u8;
+
+    public static ReadOnlySpan<byte> NextAgreementRole => "next-agreement"u8;
 
     public static byte[] HeaderStart(byte kind, PublicIdentity identity)
     {

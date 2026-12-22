@@ -52,10 +52,42 @@ public sealed partial class SecureMessenger : ISecureMessenger
     internal delegate void RandomFill(string purpose, Span<byte> destination);
 
     /// <inheritdoc/>
-    public async Task<PrivateIdentity> CreateIdentityAsync(CipherSuite suite, bool extractable)
+    public Task<PrivateIdentity> CreateIdentityAsync(CipherSuite suite, bool extractable) => CreateIdentityAsync(suite, extractable, rotatable: false);
+
+    /// <inheritdoc/>
+    public async Task<PrivateIdentity> CreateIdentityAsync(CipherSuite suite, bool extractable, bool rotatable)
     {
         ArgumentNullException.ThrowIfNull(suite);
+        if (rotatable && !extractable)
+        {
+            throw new ArgumentException(
+                "A rotatable identity must be extractable: its next keys live only in the password backup, which needs to wrap them.", nameof(extractable));
+        }
 
+        NextKeys current = await GenerateKeysAsync(suite, extractable).ConfigureAwait(false);
+        NextKeys? next = null;
+        try
+        {
+            if (!rotatable)
+            {
+                return new PrivateIdentity(current.PublicKeys, current.SigningKey, current.AgreementKey, extractable);
+            }
+
+            next = await GenerateKeysAsync(suite, extractable: true).ConfigureAwait(false);
+            var identity = new PublicIdentity(suite, current.PublicKeys.SigningKey.Span, current.PublicKeys.AgreementKey.Span, PublicIdentity.Commitment(next.PublicKeys));
+            return new PrivateIdentity(identity, current.SigningKey, current.AgreementKey, extractable, next);
+        }
+        catch
+        {
+            current.Dispose();
+            next?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Generates a signing and an agreement key pair; the public half has no commitment.</summary>
+    private async Task<NextKeys> GenerateKeysAsync(CipherSuite suite, bool extractable)
+    {
         CryptoKeyPair? signing = null;
         CryptoKeyPair? agreement = null;
         try
@@ -67,7 +99,7 @@ public sealed partial class SecureMessenger : ISecureMessenger
             var identity = new PublicIdentity(suite, signingPublic, agreementPublic);
             signing.PublicKey.Dispose();
             agreement.PublicKey.Dispose();
-            return new PrivateIdentity(identity, signing.PrivateKey, agreement.PrivateKey, extractable);
+            return new NextKeys(identity, signing.PrivateKey, agreement.PrivateKey);
         }
         catch (WebCryptoException ex) when (ex.Name == "NotSupportedError")
         {

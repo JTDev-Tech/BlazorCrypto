@@ -33,6 +33,7 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
         yield return ("password: the library restores the vector backup", Password);
         yield return ("PIN: the library unlocks the vector blob with its device key", Pin);
         yield return ("disclosure: the moderator opens the vector package, and the library discloses the same package", Disclosure);
+        yield return ("rotation: the library verifies and follows the vector statements, makes the same revocations, and restores the backup's next keys", Rotation);
     }
 
     private static byte[] Hex(JsonElement element, string name) => Convert.FromHexString(element.GetProperty(name).GetString()!);
@@ -48,6 +49,67 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
         CryptoKey agreement = await crypto.Subtle.ImportKeyAsync(
             KeyFormat.Pkcs8, Hex(identity, "agreementPrivateKeyPkcs8"), suite.AgreementKeyImport, false, KeyUsages.DeriveBits);
         return new PrivateIdentity(publicIdentity, signing, agreement, extractable: false);
+    }
+
+    private async Task Rotation()
+    {
+        JsonElement vector = Vectors.GetProperty("rotation");
+        PublicIdentity Identity(string name) => PublicIdentity.Parse(vector.GetProperty(name).GetProperty("publicIdentity").GetString()!);
+        PublicIdentity r0 = Identity("rotating0"), r1 = Identity("rotating1"), r2 = Identity("rotating2");
+        Check.True(r0.IsRotatable && r1.IsRotatable && !r2.IsRotatable, "rotatable flags");
+        Check.True(r0.CommitsTo(r1) && r1.CommitsTo(r2), "commitments");
+        Check.Hex(vector.GetProperty("rotating0").GetProperty("fingerprint").GetString()!, r0.Fingerprint, "rotatable fingerprint");
+
+        var issuedAt = DateTimeOffset.FromUnixTimeMilliseconds(vector.GetProperty("issuedAt").GetInt64());
+        SecureMessenger messenger = Messenger(issuedAt.ToUnixTimeMilliseconds());
+        byte[] rotate = Hex(vector, "rotate"), revokeRotatable = Hex(vector, "revokeRotatable"), revokeFixed = Hex(vector, "revokeFixed");
+        RotationStatement rotation = await messenger.VerifyRotationAsync(rotate);
+        Check.True(rotation.Kind == RotationKind.Rotate && rotation.Identity.Equals(r0) && r1.Equals(rotation.NewIdentity), "rotate");
+        Check.Equal(issuedAt, rotation.IssuedAt, "issued at");
+        RotationStatement revoked = await messenger.VerifyRotationAsync(revokeRotatable);
+        Check.True(revoked.Kind == RotationKind.Revoke && revoked.Identity.Equals(r1), "revoke rotatable");
+        using PrivateIdentity alice = await ImportIdentityAsync(Vectors.GetProperty("sender"));
+        Check.Equal(alice.PublicIdentity, (await messenger.VerifyRotationAsync(revokeFixed)).Identity, "revoke fixed");
+
+        RotationResult followed = await messenger.FollowRotationsAsync(r0, [revokeRotatable, rotate]);
+        Check.True(followed.IsRevoked && followed.Current.Equals(r1) && followed.Previous.SequenceEqual([r0]), "followed");
+
+        // The library makes the same revocations (Ed25519 signatures are deterministic, P-256 ones aren't).
+        RotationStatement aliceRevoked = await messenger.RevokeAsync(alice);
+        using PrivateIdentity rotating1 = await ImportRotatableAsync(vector.GetProperty("rotating1"), vector.GetProperty("rotating2"));
+        RotationStatement r1Revoked = await messenger.RevokeAsync(rotating1);
+        if (suite == CipherSuite.X25519Ed25519)
+        {
+            Check.Bytes(revokeFixed, aliceRevoked.Data, "revoke fixed bytes");
+            Check.Bytes(revokeRotatable, r1Revoked.Data, "revoke rotatable bytes");
+        }
+        else
+        {
+            int signatures = suite.SignatureLength;
+            Check.Bytes(revokeFixed.AsMemory(0, revokeFixed.Length - signatures), aliceRevoked.Data[..^signatures], "revoke fixed body");
+            Check.Bytes(revokeRotatable.AsMemory(0, revokeRotatable.Length - (2 * signatures)), r1Revoked.Data[..^(2 * signatures)], "revoke rotatable body");
+        }
+
+        // The vector backup restores rotating-0 with its next keys, rotating-1's: rotating to them gives rotating-1's keys.
+        JsonElement backup = vector.GetProperty("passwordBackup");
+        var protector = new IdentityProtector(crypto, new ProtectionTests.MemoryDeviceKeyStore(crypto.Subtle), Options.Create(new IdentityProtectionOptions()));
+        using PrivateIdentity restored = await protector.RestoreBackupAsync(
+            PasswordProtectedIdentity.FromBase64Url(backup.GetProperty("blob").GetString()!), backup.GetProperty("password").GetString()!, extractable: true);
+        Check.True(restored.PublicIdentity.Equals(r0) && restored.CanRotate, "restored rotatable");
+        IdentityRotation rotated = await messenger.RotateAsync(restored, rotatable: false);
+        using PrivateIdentity next = rotated.NewIdentity;
+        Check.Equal(r1.WithoutCommitment(), next.PublicIdentity, "rotated to the committed keys");
+        await messenger.VerifyRotationAsync(rotated.Statement.Data);
+    }
+
+    /// <summary>Imports a vector identity together with the next keys it committed to.</summary>
+    private async Task<PrivateIdentity> ImportRotatableAsync(JsonElement identity, JsonElement next)
+    {
+        // Import the next keys as an identity of their own, then hand its keys over (TakeNext's counterpart).
+        PrivateIdentity nextKeys = await ImportIdentityAsync(next);
+        PrivateIdentity current = await ImportIdentityAsync(identity);
+        return new PrivateIdentity(current.PublicIdentity, current.SigningKey, current.AgreementKey, extractable: false,
+            new NextKeys(nextKeys.PublicIdentity, nextKeys.SigningKey, nextKeys.AgreementKey));
     }
 
     private async Task Identities()

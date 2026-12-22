@@ -127,14 +127,35 @@ public sealed class IdentityProtector : IIdentityProtector
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentException.ThrowIfNullOrEmpty(password);
         EnsureWrappable(identity);
+        NextKeys? next = null;
+        if (identity.PublicIdentity.IsRotatable)
+        {
+            // Without them the backup could never rotate the identity again, and it is their only home.
+            next = identity.Next ?? throw new InvalidOperationException(
+                "This rotatable identity doesn't hold its next keys (it was unlocked with a PIN), so a backup of it couldn't rotate. "
+                + "Keep the existing backup, or make the new one from the identity restored from it.");
+            if (!next.SigningKey.Extractable || !next.AgreementKey.Extractable)
+            {
+                throw new InvalidOperationException("The identity's next keys are not extractable, so they can't be wrapped.");
+            }
+        }
 
         int iterations = options.PasswordIterations;
         using CryptoKey passwordKey = await ImportSecretAsync(password).ConfigureAwait(false);
         byte[] salt = Random(ProtectionFormat.SaltLength);
-        byte[] header = PasswordProtectedIdentity.BuildHeader(identity.PublicIdentity, iterations, salt);
+        byte[] header = PasswordProtectedIdentity.BuildHeader(identity.PublicIdentity, iterations, salt, next?.PublicKeys);
         using CryptoKey kek = await DeriveKekAsync(passwordKey, salt, iterations).ConfigureAwait(false);
         (WrappedKey signing, WrappedKey agreement) = await WrapIdentityAsync(identity, kek, header).ConfigureAwait(false);
-        return new PasswordProtectedIdentity(identity.PublicIdentity, iterations, salt, signing, agreement);
+        WrappedNextKeys? wrappedNext = null;
+        if (next is not null)
+        {
+            wrappedNext = new WrappedNextKeys(
+                next.PublicKeys,
+                await WrapAsync(next.SigningKey, kek, header, ProtectionFormat.NextSigningRole.ToArray()).ConfigureAwait(false),
+                await WrapAsync(next.AgreementKey, kek, header, ProtectionFormat.NextAgreementRole.ToArray()).ConfigureAwait(false));
+        }
+
+        return new PasswordProtectedIdentity(identity.PublicIdentity, iterations, salt, signing, agreement, wrappedNext);
     }
 
     /// <inheritdoc/>
@@ -147,7 +168,34 @@ public sealed class IdentityProtector : IIdentityProtector
         using CryptoKey kek = await DeriveKekAsync(passwordKey, backup.Salt, backup.Iterations).ConfigureAwait(false);
         try
         {
-            return await UnwrapIdentityAsync(backup.PublicIdentity, kek, backup.Header, backup.SigningKey, backup.AgreementKey, extractable).ConfigureAwait(false);
+            NextKeys? next = null;
+            if (backup.Next is { } wrapped)
+            {
+                CipherSuite suite = backup.PublicIdentity.Suite;
+                CryptoKey nextSigning = await UnwrapAsync(
+                    wrapped.SigningKey, kek, backup.Header, ProtectionFormat.NextSigningRole.ToArray(), suite.SigningKeyImport, extractable, KeyUsages.Sign).ConfigureAwait(false);
+                try
+                {
+                    CryptoKey nextAgreement = await UnwrapAsync(
+                        wrapped.AgreementKey, kek, backup.Header, ProtectionFormat.NextAgreementRole.ToArray(), suite.AgreementKeyImport, extractable, KeyUsages.DeriveBits).ConfigureAwait(false);
+                    next = new NextKeys(wrapped.PublicKeys, nextSigning, nextAgreement);
+                }
+                catch
+                {
+                    nextSigning.Dispose();
+                    throw;
+                }
+            }
+
+            try
+            {
+                return await UnwrapIdentityAsync(backup.PublicIdentity, kek, backup.Header, backup.SigningKey, backup.AgreementKey, extractable, next).ConfigureAwait(false);
+            }
+            catch
+            {
+                next?.Dispose();
+                throw;
+            }
         }
         catch (WebCryptoException ex) when (ex.Name == "OperationError")
         {
@@ -243,13 +291,13 @@ public sealed class IdentityProtector : IIdentityProtector
     }
 
     private async Task<PrivateIdentity> UnwrapIdentityAsync(
-        PublicIdentity identity, CryptoKey kek, byte[] header, WrappedKey signing, WrappedKey agreement, bool extractable)
+        PublicIdentity identity, CryptoKey kek, byte[] header, WrappedKey signing, WrappedKey agreement, bool extractable, NextKeys? next = null)
     {
         CryptoKey signingKey = await UnwrapAsync(signing, kek, header, ProtectionFormat.SigningRole.ToArray(), identity.Suite.SigningKeyImport, extractable, KeyUsages.Sign).ConfigureAwait(false);
         try
         {
             CryptoKey agreementKey = await UnwrapAsync(agreement, kek, header, ProtectionFormat.AgreementRole.ToArray(), identity.Suite.AgreementKeyImport, extractable, KeyUsages.DeriveBits).ConfigureAwait(false);
-            return new PrivateIdentity(identity, signingKey, agreementKey, extractable);
+            return new PrivateIdentity(identity, signingKey, agreementKey, extractable, next);
         }
         catch
         {
