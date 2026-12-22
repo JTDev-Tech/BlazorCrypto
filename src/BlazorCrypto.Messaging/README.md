@@ -62,6 +62,9 @@ OpenedMessage<ChatMessage> opened = await Messenger.OpenAsync(bytes, ChatJson.De
 ```
 
 `opened.RecipientFingerprints` lists everyone the sender sealed the message to; each recipient can see it.
+For messages to many recipients, or apps where a user has several identities, `SealOptions { RecipientHints = true }`
+adds a 4-byte hint per recipient so opening goes straight to the right wrapped key instead of trying each one. Only
+the recipient can compute their hint.
 `OpenAsync` also takes an `ISenderResolver`, usually your contact list, when the sender isn't known in advance.
 Failures throw `SecureMessagingException` subclasses: `MessageAuthenticationException` for a changed or
 wrongly addressed message, `UnknownSenderException`, `MessageFormatException` and `UnsupportedSuiteException`.

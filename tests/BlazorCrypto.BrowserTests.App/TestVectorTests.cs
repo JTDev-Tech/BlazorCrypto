@@ -153,7 +153,8 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
             bool includeSender = recipients[^1] == "sender";
             Check.True(recipients.SkipLast(includeSender ? 1 : 0).All(r => r == "recipient"), $"{name}: recipient list");
             SealedMessage sealedMessage = await messenger.SealAsync(
-                message, new RawSerializer(), alice, bob.PublicIdentity, new SealOptions { Padding = padding, IncludeSender = includeSender });
+                message, new RawSerializer(), alice, bob.PublicIdentity,
+                new SealOptions { Padding = padding, IncludeSender = includeSender, RecipientHints = vector.GetProperty("recipientHints").GetBoolean() });
             int[] removed = Removed(vector);
             foreach (int index in removed)
             {
@@ -172,7 +173,7 @@ internal sealed class TestVectorTests(ICrypto crypto, CipherSuite suite)
 
             // Web Crypto's ECDSA signatures are randomized: everything but the signature must match.
             Check.Equal(expected.Length, actual.Length, $"{name}: sealed length");
-            int envelopeLength = MessageFormat.EnvelopeLength(suite, recipients.Length, recipients.Length - removed.Length);
+            int envelopeLength = MessageFormat.EnvelopeLength(suite, recipients.Length, recipients.Length - removed.Length, expected[2]);
             Check.Bytes(expected.AsMemory(0, envelopeLength), actual.AsMemory(0, envelopeLength), $"{name}: envelope");
             byte[] expectedInner = (await messenger.DecryptAsync(expected, opener)).Inner;
             byte[] actualInner = (await messenger.DecryptAsync(actual, opener)).Inner;

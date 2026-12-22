@@ -119,6 +119,56 @@ public class MessageFormatTests
     }
 
     [Fact]
+    public void Hints_AddFourBytesPerStanza()
+    {
+        Assert.Equal(0x02, MessageFormat.HintsFlag);
+        Assert.Equal(4, MessageFormat.HintLength);
+        Assert.Equal(48, MessageFormat.KeyDerivationLength);
+        Assert.Equal(48, MessageFormat.StanzaSize(MessageFormat.NoFlags));
+        Assert.Equal(52, MessageFormat.StanzaSize(MessageFormat.HintsFlag));
+        Assert.Equal(52, MessageFormat.StanzaSize(MessageFormat.HintsFlag | MessageFormat.DisclosureFlag));
+        Assert.Equal(101, MessageFormat.EnvelopeLength(Suite, 1, 1, MessageFormat.HintsFlag));
+        Assert.Equal(275, MessageFormat.MinMessageLength(Suite, 1, 1, MessageFormat.HintsFlag));
+        Assert.Equal(359, MessageFormat.MinMessageLength(Suite, 2, 2, MessageFormat.HintsFlag));
+        Assert.Equal([1, 2, 9, 9, 9, 9], MessageFormat.StanzaAad([1, 2], [9, 9, 9, 9]));
+    }
+
+    [Fact]
+    public void ParseEnvelope_ReadsHintedMessages()
+    {
+        byte[] header = MessageFormat.BuildHeader(Suite, 2, TestIdentities.Sequence(1, 32), MessageFormat.HintsFlag);
+        byte[] message = [.. header, 0x03, .. new byte[359 - 37]];
+        Envelope envelope = MessageFormat.ParseEnvelope(message);
+        Assert.True(envelope.HasHints);
+        Assert.Equal(52, envelope.StanzaSize);
+        Assert.Equal(37, envelope.StanzaOffset(0));
+        Assert.Equal(89, envelope.StanzaOffset(1));
+        Assert.Equal(37 + 104 + 12, envelope.Length);
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(message.AsSpan(0, 358)));
+
+        // Hints combine with the disclosure kind; unknown bits are rejected; the kind still has to match.
+        byte[] keyMessage = With(message, 2, MessageFormat.HintsFlag | MessageFormat.DisclosureFlag);
+        Assert.True(MessageFormat.ParseEnvelope(keyMessage, MessageFormat.DisclosureFlag).HasHints);
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(keyMessage));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(message, MessageFormat.DisclosureFlag));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(With(message, 2, 0x04)));
+        Assert.Throws<MessageFormatException>(() => MessageFormat.ParseEnvelope(With(message, 2, 0x80)));
+    }
+
+    [Fact]
+    public void RemoveRecipient_DropsTheHintWithTheStanza()
+    {
+        byte[] header = MessageFormat.BuildHeader(Suite, 2, TestIdentities.Sequence(1, 32), MessageFormat.HintsFlag);
+        byte[] rest = [.. Enumerable.Repeat((byte)0xee, 12 + 120 + (2 * 32) + 6 + 16)];
+        byte[] first = [.. Enumerable.Repeat((byte)0xa0, 52)];
+        byte[] second = [.. Enumerable.Repeat((byte)0xb0, 52)];
+        byte[] message = [.. header, 0x03, .. first, .. second, .. rest];
+
+        Assert.Equal([.. header, 0x02, .. second, .. rest], MessageFormat.RemoveRecipient(message, 0));
+        Assert.Equal([.. header, 0x01, .. first, .. rest], MessageFormat.RemoveRecipient(message, 1));
+    }
+
+    [Fact]
     public void Kdf_InputsMatchTheDesign()
     {
         Assert.Equal([.. "BlazorCrypto.Messaging/v1/seal"u8, 0x01], MessageFormat.HkdfInfo(Suite));

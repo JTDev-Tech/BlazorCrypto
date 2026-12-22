@@ -28,6 +28,7 @@
             "recipient"
           ],
           "removed": [],
+          "recipientHints": false,
           "contentKey": "a383fda428ba9392b9e4ef9bc4c12155a83aa1296af517c1268161c8fc4cd405",
           "contentIv": "39c4e624a17387643892fa00",
           "messageId": "88341138b54a27ef2816348f593db0e9",
@@ -48,6 +49,7 @@
             "recipient"
           ],
           "removed": [],
+          "recipientHints": false,
           "contentKey": "294adeb618ef5622810d46449749f032b16251d9e214ca9fb74ec409badb3343",
           "contentIv": "c258b8d27be8186e6f51ad84",
           "messageId": "c049183cd9c2ad694e7fbab28328ad28",
@@ -66,6 +68,7 @@
             "sender"
           ],
           "removed": [],
+          "recipientHints": false,
           "contentKey": "e990b3c892e20f51d010e3f1e0c71ed808609bec68637d576f936dacf76af94f",
           "contentIv": "e78781def580621653793c48",
           "messageId": "4854ef6ab31ada61465965d2d44a1fb0",
@@ -86,6 +89,7 @@
           "removed": [
             0
           ],
+          "recipientHints": false,
           "contentKey": "e6498f0b5518c9afe613f1e1b2ef6cbcb04e6b939a76cf316f3fee5efed90de0",
           "contentIv": "b80db423ba15ab9f4895c158",
           "messageId": "f08e7650a2527f7799d1d3786afe36f1",
@@ -93,6 +97,25 @@
           "ephemeralPublicKey": "999d72d81414367265cc02d2254ec99e544a869eede230fb47928ab6eda2b47a",
           "ephemeralPrivateKeyPkcs8": "302e020100300506032b656e042204205d3179ee9633b47e44b56cf005f28a8ec0fa13508561d8cb360fabb4b76a54e1",
           "sealed": "01010002999d72d81414367265cc02d2254ec99e544a869eede230fb47928ab6eda2b47a02b94b8e27596d24c3203b86764f9b3120d4a66080aa2342ef6fa17db627aa1e089a0c0636d149698ed38e4831f7b37de6b80db423ba15ab9f4895c158418775138703d04291771c0d9858496252ba85014d0b428ce38e3bdd3d86693ffd83442e5d003b6e37a2541176df0bbcc90af6b1087adef6c26b842ac90d0685f9164892990088d0a1435b49b90986c05109a7c2066d1aa23922a95de4b204df9bab72cde565a77821ce582e7d5747d7431698eb7af58bb0512b46aa707f5ec0cc773a4d67b3c770b502dbb474cea491003161d3a9285027f783b558acb946e87f089429db010a767844f125e9faa10680e4cecd62403b9d32c5ae02cfb3541617dc41f1fc459d0e81ff18f6e6bcfbf4e760ea6c1fcf17dfe55a8538abb21dcf807c4fe03d8e514a8461f9d3e7dad85ae836"
+        },
+        {
+          "name": "recipient-hints",
+          "content": "7b2274657874223a2266696e6420796f7572207374616e7a61206279206974732068696e74227d",
+          "attachments": [],
+          "padding": "None",
+          "recipients": [
+            "recipient",
+            "sender"
+          ],
+          "removed": [],
+          "recipientHints": true,
+          "contentKey": "6b4aa42b363b984d45e3f22a9824d33d63f0ddf76288ed48654094d3b32988be",
+          "contentIv": "1c8b95234b6c27aa94a8ed6e",
+          "messageId": "865df67771c6fc4884831dedb4c02082",
+          "sentAt": 1766000567890,
+          "ephemeralPublicKey": "7505c74b4792978e8e3cdd2cc68962d0129a369d7531a0c151d1677fe0666c70",
+          "ephemeralPrivateKeyPkcs8": "302e020100300506032b656e04220420c6d35a9358b39530f6f511841d8adb55d2dcb28887b16f4112d75bc7abddd997",
+          "sealed": "010102027505c74b4792978e8e3cdd2cc68962d0129a369d7531a0c151d1677fe0666c7003dfc679d2b9481ec7473cfea7294c77a7925deb0528e245d2704b197819857ace8b2175d9fd67bd27cb78e123cd33f80487e3a4ce602170e92491ab28cf3bd52f647d5649feb00c5aa176e70ddec46f131141afbb456e989058ed6591a7f59f59abfe2f558370f7631c8b95234b6c27aa94a8ed6ee78f5006000d23d1b52531a909fdadbc8b718dab03fba1a330080f702f8d94d6be78d00fb8d5085756d1409b721925f531ac5ecb03dda89fb0f92765025bf65134ac96a991d28b668593d95993fa2450a73b69e5088437ccb15cc5c45452b949e7ad6a5366aef5eafa9449853fbc128980cb11be3f96e2eb36b140a7e2826f116dc8f864f38cff1873ca4123931bd9f17117685aa909e509092e5e54cfe262befd4dea2f6466f98c5de3fc728b5737900094c84fe0a45c103da64806bad2638a88906a129d2698681913e27dbc23f659f635919f996b3e12146622bb156c5a9d981adce2d50498d1f81d292cdd52ed990fea0c4094"
         }
       ],
       "passwordBackup": {
@@ -153,6 +176,7 @@
             "recipient"
           ],
           "removed": [],
+          "recipientHints": false,
           "contentKey": "3df18f5b30a76afb522d81005169cba8d6e917a3ef3d19a0e43593c0c863148c",
           "contentIv": "1597610332e165dd6f777933",
           "messageId": "e37ea010429ec0b4534276ee83c5795a",
@@ -173,6 +197,7 @@
             "recipient"
           ],
           "removed": [],
+          "recipientHints": false,
           "contentKey": "10ca30d90ee1173bf4f5ccaa3f0bc800df2381d93bfbd09a5cd638c2fd59832e",
           "contentIv": "971dbcb521594712a3f35af1",
           "messageId": "cb2c0e3b653203cba4d2818ce9cdac8c",
@@ -191,6 +216,7 @@
             "sender"
           ],
           "removed": [],
+          "recipientHints": false,
           "contentKey": "24837cd3e54268e5e218de55665fbf67751519b9a69cb19883340a0c6e9b0ff0",
           "contentIv": "e6a8ee7b25ab26baa5225e1b",
           "messageId": "23b961e058b05c7f3ed0cd55fc178fed",
@@ -211,6 +237,7 @@
           "removed": [
             0
           ],
+          "recipientHints": false,
           "contentKey": "3e741e01700d326cfe22d74ade6267ed94082bf1bb37cb6b5c6617de7c8c26ec",
           "contentIv": "5e55dfe3ed404bcb8d36f741",
           "messageId": "ef488db1d57c81da0c54ab62da83e6b1",
@@ -218,6 +245,25 @@
           "ephemeralPublicKey": "04bd16e6f66338a3680c2c3893b190582d00d5a0d8984566750e4da802b56b394406f96cd22e42e9f33cc3134e0f547eea34c8b4c91fd5ee9142cef0ccf4b2c219",
           "ephemeralPrivateKeyPkcs8": "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420084ebae5d9604ed49c682a2647840abe1979f4fd9bed6f458f9b9bdf1a223bd0a14403420004bd16e6f66338a3680c2c3893b190582d00d5a0d8984566750e4da802b56b394406f96cd22e42e9f33cc3134e0f547eea34c8b4c91fd5ee9142cef0ccf4b2c219",
           "sealed": "0102000204bd16e6f66338a3680c2c3893b190582d00d5a0d8984566750e4da802b56b394406f96cd22e42e9f33cc3134e0f547eea34c8b4c91fd5ee9142cef0ccf4b2c2190211e9df433326e40b78849e2e1def86e791e2fb2151ee9d10b30ef66779a5bf3807250a4884ca4a738593f744f6afb8105e55dfe3ed404bcb8d36f74162a8126fa36537c45afe7b4cecc84717c85328e39d7c122a6cde18f808ce9b74468b6de1930bced3b74896cde241fabbac9edb64efe4637bd589bb1951fbe9d3dd927446044079a578cadb970239337d2838e9e415a1ecc64fb1f4e52c676bd07796b949a2cecfd99a34aab236ad25c2ad3eb10d510629e027c998bc5a91a2bc6ddfbf0bb4fc1de29b1fdd7abb12b64d377cac7719a547d79c9ab48d3b8060b6fd158f377e2e2fb27e3bffbcf5b952608c71b7d1c4751314c26998c84e44bbf3e42e82bc776c5535d82c6643eea0e48a53f91edd729cb856108455c5083a1137393fe2b80b290abebd35c097a7fa20c75f0d"
+        },
+        {
+          "name": "recipient-hints",
+          "content": "7b2274657874223a2266696e6420796f7572207374616e7a61206279206974732068696e74227d",
+          "attachments": [],
+          "padding": "None",
+          "recipients": [
+            "recipient",
+            "sender"
+          ],
+          "removed": [],
+          "recipientHints": true,
+          "contentKey": "24285de08874f8629bbbc7e76e8f00565467b218f367130c59150c0eb54af84c",
+          "contentIv": "aa4f1115f2830fc1081dfd4c",
+          "messageId": "7da4ff33a65d9339fc9d09f6f89393f3",
+          "sentAt": 1766000567890,
+          "ephemeralPublicKey": "04c98841139840c54fa5ca969c7991e4864426b7a5122b89ec3ff629bc616e43dfd2cae629b01c5be90ddc2a99268347b8c3a7fd0c3c33acb5d60cb66558c59064",
+          "ephemeralPrivateKeyPkcs8": "308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b02010104204e2939f1077e75e630d842f2e5e66a36fe84cf8bd5e40b34c1b17bd1e1282f2fa14403420004c98841139840c54fa5ca969c7991e4864426b7a5122b89ec3ff629bc616e43dfd2cae629b01c5be90ddc2a99268347b8c3a7fd0c3c33acb5d60cb66558c59064",
+          "sealed": "0102020204c98841139840c54fa5ca969c7991e4864426b7a5122b89ec3ff629bc616e43dfd2cae629b01c5be90ddc2a99268347b8c3a7fd0c3c33acb5d60cb66558c5906403ee6aa46de147fe00ed91515af9e7450c3d027cd1f0c1c0b2cd03fefe51548df906d838f3812eb7bf07a238e6e950fdc46616ff033aa4bc7a5a281398de28e46217b0daaf799f0c59e3be63fdc7880dab1130327ecba63aa4b3895fb4b562c429339b4dd904ccf7d7aa4f1115f2830fc1081dfd4c67005590c5537e5593fc159a8004270c0dc655b12fb407ea51628e43953f9d715da26888e28333b82f2c4ee3414c52a16ff4b5dc2961697e255f049810c680434f7383cd831f5e280bafe016d17ede3080d9c856a52c3dc8f5653d1a0d5a21b4a2efcb4f9ec135e22c5aab2d914734915463aa3a66201622b49740baebe8e927124e4f2105830a185bfdd06de9896963aa0c4b277f00c83299c8d314b40935250d40348b352521e0ec696db140dbf92de5cf7bb52bb76ff59af02a58fe1a9f1a151afd72726ea77630cf43abb3d8341067e7fd25a479cde27ff73f46f7c3fa4e631877519c7198c672ff7cfb517b7400923ae56ae9"
         }
       ],
       "passwordBackup": {
