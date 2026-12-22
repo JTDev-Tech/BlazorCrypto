@@ -39,16 +39,31 @@ public sealed class PrivateIdentity : IDisposable
     public bool Extractable { get; }
 
     /// <summary>
-    /// Whether this object holds the next keys the identity committed to, so it can rotate or revoke the identity
-    /// (section 4.1). True for a rotatable identity just created, restored from its password backup, or just rotated
-    /// to; false for one unlocked with a PIN, because the PIN blob never holds the next keys.
+    /// Whether this object holds the next keys the identity committed to (section 4.1), so it can revoke a rotatable
+    /// identity with <see cref="ISecureMessenger.RevokeAsync"/>. True for a rotatable identity just created, restored
+    /// from its password backup, or just rotated to; false for one unlocked with a PIN, because the PIN blob never
+    /// holds the next keys.
+    /// </summary>
+    public bool HasNextKeys
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            return next is not null;
+        }
+    }
+
+    /// <summary>
+    /// Whether <see cref="ISecureMessenger.RotateAsync"/> can rotate this object: it holds its next keys
+    /// (<see cref="HasNextKeys"/>) and they and its own keys are extractable, so the new identity can be backed up.
+    /// Restore the password backup with <c>extractable: true</c> to rotate.
     /// </summary>
     public bool CanRotate
     {
         get
         {
             ObjectDisposedException.ThrowIf(disposed, this);
-            return next is not null;
+            return next is not null && Extractable && next.SigningKey.Extractable && next.AgreementKey.Extractable;
         }
     }
 

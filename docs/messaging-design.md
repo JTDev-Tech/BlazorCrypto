@@ -118,7 +118,8 @@ known in advance. The next keys are in the same suite. Version 0x01 identities a
   current key is exactly what a thief would forge.
 - **The next keys live only in the password backup** (section 5.4), never in a PIN blob. A stolen device holding a
   PIN blob and its device key has the current keys but not the next ones, so it can't rotate the identity. Rotating
-  means restoring the backup with the password. `PrivateIdentity.CanRotate` says whether an object holds them.
+  means restoring the backup with the password. `PrivateIdentity.HasNextKeys` says whether an object holds them, and `CanRotate` whether it can also rotate (it
+  and its next keys are extractable; revoking doesn't need that).
 - **Rotatable identities must be extractable**, since the backup has to wrap the next keys. They are 32 bytes larger:
   98 bytes (131 base64url characters) for suite 1.
 
@@ -158,7 +159,8 @@ recipient lists name their fingerprints). There is no sequence number: each stat
 replaces, so the chain gives the order, and a replayed old statement can't move a contact backwards.
 
 **Conflicts.** Two valid statements that disagree about one identity (different successors, or a rotation and a
-revocation), or a chain that loops, throw `RotationConflictException`. Only someone with the next keys can make
+revocation) about an identity on the chain being followed, or a chain that loops, throw `RotationConflictException`.
+Conflicts about identities off the chain are ignored, so statements can come from a shared feed. Only someone with the next keys can make
 either, so the owner rotated twice (say, from two devices restored from the same backup) or the backup was stolen.
 The app should not follow either automatically, and should ask the users to compare safety numbers.
 
@@ -601,7 +603,7 @@ RotationResult latest = await messenger.FollowRotationsAsync(contactIdentity, st
 | --- | --- |
 | `ISecureMessenger` / `SecureMessenger` | Entry point: create identities, seal messages to one or more recipients, open them, remove a recipient by fingerprint, disclose a message to a third party, and rotate, revoke and follow identities. |
 | `CipherSuite` | Suite ID and name; `IsSupportedAsync(subtle)` probes the browser. |
-| `PrivateIdentity` | The four `CryptoKey`s and their `PublicIdentity`; `CanRotate`; `IDisposable`. |
+| `PrivateIdentity` | The four `CryptoKey`s and their `PublicIdentity`; `HasNextKeys`, `CanRotate`; `IDisposable`. |
 | `PublicIdentity` | Plain data: `Suite`, `Fingerprint`, `IsRotatable`, `NextKeyCommitment`, `ToBytes()`, `ToString()`, `Parse()`, equality. |
 | `RotationStatement`, `RotationKind`, `IdentityRotation`, `RotationResult` | Rotation and revocation statements and what rotating and following return (section 4.2). |
 | `IIdentityProtector`, `PinProtectedIdentity`, `PasswordProtectedIdentity`, `IdentityProtectionOptions` | Wrapping identities with a PIN and device key, or a password (section 5). |

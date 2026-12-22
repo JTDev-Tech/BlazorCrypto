@@ -83,7 +83,7 @@ internal sealed class RotationTests(ICrypto crypto, CipherSuite suite)
         PinProtectedIdentity pinBlob = await protector.ProtectWithPinAsync(created, Pin);
 
         using PrivateIdentity unlocked = await protector.UnlockWithPinAsync(pinBlob, Pin, extractable: true);
-        Check.True(unlocked.PublicIdentity.IsRotatable && !unlocked.CanRotate, "a PIN blob has no next keys");
+        Check.True(unlocked.PublicIdentity.IsRotatable && !unlocked.HasNextKeys && !unlocked.CanRotate, "a PIN blob has no next keys");
         await Check.ThrowsAsync<InvalidOperationException>(() => messenger.RotateAsync(unlocked));
         await Check.ThrowsAsync<InvalidOperationException>(() => messenger.RevokeAsync(unlocked));
         await Check.ThrowsAsync<InvalidOperationException>(() => protector.CreateBackupAsync(unlocked, Password));
@@ -92,8 +92,10 @@ internal sealed class RotationTests(ICrypto crypto, CipherSuite suite)
         // Restoring the backup brings the next keys back; a non-extractable restore can't rotate to a backup-able identity.
         using PrivateIdentity restored = await protector.RestoreBackupAsync(PasswordProtectedIdentity.FromBytes(backup.ToBytes()), Password, extractable: true);
         Check.True(restored.CanRotate, "restored with its next keys");
-        using PrivateIdentity restoredFixed = await protector.RestoreBackupAsync(backup, Password, extractable: false);
+        using PrivateIdentity restoredFixed = await protector.RestoreBackupAsync(backup, Password);
+        Check.True(restoredFixed.HasNextKeys && !restoredFixed.CanRotate, "a non-extractable restore holds its next keys but can't rotate");
         await Check.ThrowsAsync<InvalidOperationException>(() => messenger.RotateAsync(restoredFixed));
+        Check.Equal(RotationKind.Revoke, (await messenger.VerifyRotationAsync((await messenger.RevokeAsync(restoredFixed)).Data)).Kind, "but it can revoke");
 
         IdentityRotation rotation = await messenger.RotateAsync(restored);
         using PrivateIdentity fresh = rotation.NewIdentity;
@@ -243,6 +245,14 @@ internal sealed class RotationTests(ICrypto crypto, CipherSuite suite)
         // Rotated and revoked.
         RotationStatement revoked = await messenger.RevokeAsync(created);
         await Check.ThrowsAsync<RotationConflictException>(() => messenger.FollowRotationsAsync(created.PublicIdentity, [revoked.Data, a.Statement.Data]));
+
+        // A conflict about an identity off the chain being followed is ignored.
+        using PrivateIdentity contact = await RotatableAsync();
+        IdentityRotation contactRotation = await messenger.RotateAsync(contact);
+        using PrivateIdentity contactNext = contactRotation.NewIdentity;
+        RotationResult followed = await messenger.FollowRotationsAsync(
+            contact.PublicIdentity, [a.Statement.Data, contactRotation.Statement.Data, b.Statement.Data, revoked.Data]);
+        Check.Equal(contactNext.PublicIdentity, followed.Current, "followed despite an unrelated conflict");
     }
 
     private async Task Messages()

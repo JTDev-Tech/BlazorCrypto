@@ -38,7 +38,7 @@ public interface ISecureMessenger
     /// <see cref="VerifyRotationAsync"/> or <see cref="FollowRotationsAsync"/>.
     /// </summary>
     /// <param name="identity">
-    /// The identity, holding its next keys (<see cref="PrivateIdentity.CanRotate"/>): just created, or restored from its
+    /// The identity, with <see cref="PrivateIdentity.CanRotate"/> set: just created, or restored from its
     /// password backup with <c>extractable: true</c>. This object hands its next keys to the new identity and can't rotate again.
     /// </param>
     /// <param name="rotatable">
@@ -55,7 +55,8 @@ public interface ISecureMessenger
 
     /// <summary>Retires an identity with no successor, with a statement its contacts verify like a rotation.</summary>
     /// <param name="identity">
-    /// The identity. A rotatable one must hold its next keys, which are retired too, so a stolen current key alone
+    /// The identity. A rotatable one must hold its next keys (<see cref="PrivateIdentity.HasNextKeys"/>; they needn't
+    /// be extractable), which are retired too, so a stolen current key alone
     /// can't revoke it. One that isn't rotatable is revoked with its own key alone.
     /// </param>
     /// <exception cref="InvalidOperationException">A rotatable identity that doesn't hold its next keys.</exception>
@@ -81,7 +82,10 @@ public interface ISecureMessenger
     /// the contact identity the app trusts, to the latest one.
     /// </summary>
     /// <param name="identity">The identity to start from.</param>
-    /// <param name="statements">Rotation statements in any order. Ones about identities outside the chain are ignored.</param>
+    /// <param name="statements">
+    /// Rotation statements in any order. Ones about identities outside the chain are ignored, conflicts among them
+    /// included; every statement must still verify.
+    /// </param>
     /// <exception cref="RotationConflictException">
     /// Two valid statements disagree about one identity, or the chain loops. Don't follow either: ask the users to compare safety numbers.
     /// </exception>

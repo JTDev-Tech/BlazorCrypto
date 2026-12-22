@@ -10,7 +10,7 @@ public sealed partial class SecureMessenger
     {
         ArgumentNullException.ThrowIfNull(identity);
         NextKeys next = RequireNextKeys(identity, "rotate");
-        if (!identity.Extractable || !next.SigningKey.Extractable || !next.AgreementKey.Extractable)
+        if (!identity.CanRotate)
         {
             throw new InvalidOperationException(
                 "The identity's keys are not extractable, so the new identity couldn't be backed up. Restore it from the password backup with extractable: true.");
@@ -99,25 +99,32 @@ public sealed partial class SecureMessenger
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(statements);
 
-        // Verify everything first, then index by the identity each statement is about.
-        var byIdentity = new Dictionary<PublicIdentity, RotationStatement>();
+        // Verify everything first, then index by the identity each statement is about. Disagreements are only an
+        // error for identities on the chain being followed: statements about other identities are ignored.
+        var byIdentity = new Dictionary<PublicIdentity, List<RotationStatement>>();
         foreach (ReadOnlyMemory<byte> data in statements)
         {
             RotationStatement verified = await VerifyRotationAsync(data).ConfigureAwait(false);
-            if (byIdentity.TryGetValue(verified.Identity, out RotationStatement? earlier) && !SameOutcome(earlier, verified))
+            if (!byIdentity.TryGetValue(verified.Identity, out List<RotationStatement>? list))
             {
-                throw new RotationConflictException(
-                    $"Two valid statements disagree about the identity with fingerprint {Convert.ToHexStringLower(verified.Identity.Fingerprint.Span)}.");
+                byIdentity[verified.Identity] = list = [];
             }
 
-            byIdentity[verified.Identity] = verified;
+            list.Add(verified);
         }
 
         var previous = new List<PublicIdentity>();
         var seen = new HashSet<PublicIdentity> { identity };
         PublicIdentity current = identity;
-        while (byIdentity.TryGetValue(current, out RotationStatement? statement))
+        while (byIdentity.TryGetValue(current, out List<RotationStatement>? found))
         {
+            RotationStatement statement = found[0];
+            if (found.Exists(other => !SameOutcome(statement, other)))
+            {
+                throw new RotationConflictException(
+                    $"Two valid statements disagree about the identity with fingerprint {Convert.ToHexStringLower(current.Fingerprint.Span)}.");
+            }
+
             if (statement.Kind == RotationKind.Revoke)
             {
                 return new RotationResult(current, IsRevoked: true, previous);
