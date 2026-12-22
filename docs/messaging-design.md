@@ -88,7 +88,8 @@ PublicIdentity  = version (1, = 0x01) || suite (1) || signing public key || agre
 ```
 
 `ToString()` and `Parse()` use base64url of that, which fits in a URL or a QR code.
-For suite 1 the encoding is 66 bytes, or 88 base64url characters.
+For suite 1 the encoding is 66 bytes, or 88 base64url characters. A rotatable identity (section 4.1) uses version
+0x02 and adds a 32-byte commitment.
 
 ### Fingerprint and safety number
 
@@ -97,6 +98,79 @@ For suite 1 the encoding is 66 bytes, or 88 base64url characters.
 - **Safety number** for parties A and B: put the two fingerprints in lexicographic order and compute
   `SHA-512("BlazorCrypto.Messaging/v1/safety-number" || first || second)`. The result is shown as 60 decimal digits in
   12 groups of 5: group *i* is bytes `5i .. 5i+4` of the hash read as a big-endian integer, modulo 100000. Both users see the same number, and compare it in person or over a trusted channel.
+
+### 4.1 Rotatable identities
+
+An identity can be created **rotatable** (`CreateIdentityAsync(suite, extractable: true, rotatable: true)`). It then
+generates a second set of keys, its *next keys*, and its public identity commits to them:
+
+```
+PublicIdentity (rotatable) = version (1, = 0x02) || suite (1) || signing public key || agreement public key || commitment (32)
+commitment                 = SHA-256("BlazorCrypto.Messaging/v1/next-keys" || next keys' public identity, version 0x01)
+```
+
+The commitment covers only the next keys, never their own commitment, so a chain of rotations doesn't need to be
+known in advance. The next keys are in the same suite. Version 0x01 identities are unchanged and can never rotate.
+
+- **The flag is fixed for the identity's life.** It is part of the encoding, so the fingerprint and the safety number
+  cover it: stripping the commitment from a rotatable identity, or adding one to a fixed identity, gives a different
+  identity that contacts don't trust. There is no way to turn rotation on later, because a statement signed by the
+  current key is exactly what a thief would forge.
+- **The next keys live only in the password backup** (section 5.4), never in a PIN blob. A stolen device holding a
+  PIN blob and its device key has the current keys but not the next ones, so it can't rotate the identity. Rotating
+  means restoring the backup with the password. `PrivateIdentity.HasNextKeys` says whether an object holds them, and `CanRotate` whether it can also rotate (it
+  and its next keys are extractable; revoking doesn't need that).
+- **Rotatable identities must be extractable**, since the backup has to wrap the next keys. They are 32 bytes larger:
+  98 bytes (131 base64url characters) for suite 1.
+
+`RotateAsync(identity, rotatable = true)` moves to the next keys. With `rotatable: true` the new identity commits to
+fresh next keys of its own; with `false` it is fixed and this is the last rotation. The old object hands its next
+keys to the new identity. The new identity's PIN blob and backup replace the old ones; keep the old private keys as
+long as messages sealed to them matter, because rotation doesn't re-encrypt anything.
+
+### 4.2 Rotation statements
+
+`RotateAsync` and `RevokeAsync` return a `RotationStatement` for the app to give every contact:
+
+```
+statement = version (1, = 0x01) || kind (1: 0x01 rotate, 0x02 revoke) || issued at (8, Unix ms)
+         || identity length (2) || identity || successor length (2) || successor
+         || identity's signature || successor's signature (only with a successor)
+signed    = "BlazorCrypto.Messaging/v1/rotation" || everything before the signatures
+```
+
+`VerifyRotationAsync` accepts exactly these cases:
+
+| Identity | Kind | Successor | Signed by |
+| --- | --- | --- | --- |
+| rotatable | rotate | the committed keys, as the new identity (version 0x02 to stay rotatable, 0x01 for a last rotation) | the identity and the committed keys |
+| rotatable | revoke | the committed keys, version 0x01 | the identity and the committed keys |
+| fixed | revoke | none | the identity |
+
+Anything else is rejected: a rotation of a fixed identity, a successor that isn't the committed keys, or a rotatable
+identity revoked with its current key alone. So a thief who has only the current key (from a stolen device) can
+neither rotate a rotatable identity to keys of their own nor lock its owner out by revoking it. A fixed identity can
+be revoked by anyone holding its key, which is what is wanted after a compromise.
+
+`FollowRotationsAsync(identity, statements)` verifies every statement, then follows the chain from the identity the
+app trusts to the latest one, in any order and ignoring statements about other identities. It returns the current
+identity, whether it was revoked, and the identities left behind (keep them: old messages are signed by them, and
+recipient lists name their fingerprints). There is no sequence number: each statement names the identity it
+replaces, so the chain gives the order, and a replayed old statement can't move a contact backwards.
+
+**Conflicts.** Two valid statements that disagree about one identity (different successors, or a rotation and a
+revocation) about an identity on the chain being followed, or a chain that loops, throw `RotationConflictException`.
+Conflicts about identities off the chain are ignored, so statements can come from a shared feed. Only someone with the next keys can make
+either, so the owner rotated twice (say, from two devices restored from the same backup) or the backup was stolen.
+The app should not follow either automatically, and should ask the users to compare safety numbers.
+
+**What rotation doesn't protect against.**
+- **A stolen password backup** together with the password gives the next keys, so the thief can rotate the identity
+  to keys of their own. Rotation protects against a stolen device, not a stolen backup and password.
+- **Statements are only as fresh as the app makes them.** A contact who never receives a statement keeps sealing to
+  the old identity. Distributing statements, like distributing identities, is the app's job.
+- **Contacts should still be told.** Following a rotation automatically is safe given the commitment, but the app
+  should show that the key changed and that the safety number is new.
 
 ## 5. Protecting identities and using them on several devices
 
@@ -205,8 +279,16 @@ wrapped key               = IV (12) || length (2) || wrapKey output
 PasswordProtectedIdentity = version (1, = 0x01) || kind (1, = 0x02)
                          || public identity length (2) || public identity
                          || KDF (1, = 0x01 PBKDF2-SHA-256) || iterations (4) || salt (16)
+                         || [next keys length (2) || next keys' public identity, version 0x01]   (rotatable identities only)
                          || wrapped signing key || wrapped agreement key
+                         || [wrapped next signing key || wrapped next agreement key]            (rotatable identities only)
 ```
+
+A rotatable identity's backup holds its next keys (section 4.1), wrapped with roles `next-signing` and
+`next-agreement`. Their public half is in the header, so it is authenticated with the rest, and decoding rejects next
+keys that aren't the ones the identity committed to before anything is unwrapped. `CreateBackupAsync` refuses a
+rotatable identity that doesn't hold its next keys (one unlocked with a PIN), so a backup can't silently lose them.
+The PIN blob never holds them.
 
 Each `wrapKey` call uses AES-GCM with associated data = the blob's header up to the wrapped keys, followed by the
 key's role. Changing any header byte, including the public identity or the iteration count, or swapping the two
@@ -510,14 +592,20 @@ OpenedMessage<ChatMessage> opened = await messenger.OpenAsync(bytes, AppJson.Def
 // Moderating
 OpenedDisclosure<ChatMessage> shown = await messenger.OpenDisclosureAsync(report.Data, AppJson.Default.ChatMessage, moderatorIdentity, contacts);
 // shown.Message, shown.Sender, shown.Discloser, shown.RecipientFingerprints, …
+
+// Rotating (sections 4.1 and 4.2)
+using PrivateIdentity rotatable = await messenger.CreateIdentityAsync(suite, extractable: true, rotatable: true);
+IdentityRotation rotation = await messenger.RotateAsync(restoredFromBackup);   // send rotation.Statement to contacts
+RotationResult latest = await messenger.FollowRotationsAsync(contactIdentity, statements);
 ```
 
 | Type | Role |
 | --- | --- |
-| `ISecureMessenger` / `SecureMessenger` | Entry point: create identities, seal messages to one or more recipients, open them, remove a recipient by fingerprint, and disclose a message to a third party. |
+| `ISecureMessenger` / `SecureMessenger` | Entry point: create identities, seal messages to one or more recipients, open them, remove a recipient by fingerprint, disclose a message to a third party, and rotate, revoke and follow identities. |
 | `CipherSuite` | Suite ID and name; `IsSupportedAsync(subtle)` probes the browser. |
-| `PrivateIdentity` | The four `CryptoKey`s and their `PublicIdentity`; `IDisposable`. |
-| `PublicIdentity` | Plain data: `Suite`, `Fingerprint`, `ToBytes()`, `ToString()`, `Parse()`, equality. |
+| `PrivateIdentity` | The four `CryptoKey`s and their `PublicIdentity`; `HasNextKeys`, `CanRotate`; `IDisposable`. |
+| `PublicIdentity` | Plain data: `Suite`, `Fingerprint`, `IsRotatable`, `NextKeyCommitment`, `ToBytes()`, `ToString()`, `Parse()`, equality. |
+| `RotationStatement`, `RotationKind`, `IdentityRotation`, `RotationResult` | Rotation and revocation statements and what rotating and following return (section 4.2). |
 | `IIdentityProtector`, `PinProtectedIdentity`, `PasswordProtectedIdentity`, `IdentityProtectionOptions` | Wrapping identities with a PIN and device key, or a password (section 5). |
 | `IDeviceKeyStore`, `IndexedDbDeviceKeyStore` | Where device keys live; IndexedDB by default. |
 | `SafetyNumber` | `Compute(a, b)` → 60-digit string. |
@@ -546,6 +634,7 @@ All derive from `SecureMessagingException : CryptographicException`:
 | `PinAttemptsExceededException` | Too many wrong PINs: the device key was deleted. Restore from the password backup. |
 | `DeviceKeyNotFoundException` | The PIN blob's device key isn't on this device: another device's blob, or forgotten. |
 | `IncorrectPasswordException` | The password is wrong (or the backup was changed). |
+| `RotationConflictException` | Two valid rotation statements disagree about one identity, or a chain of them loops (section 4.2). |
 
 Errors from the serializer, such as a `JsonException`, are passed through unchanged. They can only happen after
 the message has been authenticated.
@@ -575,10 +664,14 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
   hints differing per recipient and per message, a changed or swapped hint stopping only its own recipient, every
   changed byte, the flag set or cleared, removal, and disclosure. For disclosure: a genuine package for one or more recipients, attachments, expected identities, after a recipient
   is removed, a discloser who wasn't a recipient, a wrong or mismatched key, a forged original, every changed byte of
-  the package, and packages and messages mistaken for one another.
+  the package, and packages and messages mistaken for one another. For rotation: creating rotatable identities, rotating
+  and verifying, the next keys being only in the backup (a PIN-unlocked identity can't rotate, revoke or back up), a
+  thief with the current key and keys of their own being rejected, a fixed identity only revoking itself, revoking
+  a rotatable identity needing its next keys, every changed byte of a statement, following chains in any order with
+  replays and revocation, conflicts, and old messages still opening after a rotation.
 - **Fixed test vectors**: [`test-vectors/messaging-v1.json`](test-vectors/messaging-v1.json), for both suites:
   identities with their private keys, fingerprints, the safety number, four sealed messages (text; attachments with
-  Padmé padding; one to the recipient and the sender; the same with the recipient removed; one with recipient hints), a password backup, a PIN blob with its device key, and the recipient disclosing the message to a moderator. They are made by
+  Padmé padding; one to the recipient and the sender; the same with the recipient removed; one with recipient hints), a password backup, a PIN blob with its device key, the recipient disclosing the message to a moderator, and a chain of rotatable identities with a rotation, two revocations and a backup holding next keys. They are made by
   [`test-vectors/generate.py`](test-vectors/generate.py), a separate implementation of this document in Python, so
   checking the library against them compares two implementations. The browser tests open every vector as each of its recipients, unlock both
   blobs and, with internal hooks that inject the ephemeral key, content key, content IV and message ID (and a fixed
@@ -597,8 +690,9 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 7. **Removing a recipient** ([#11](https://github.com/JTDev-Tech/BlazorCrypto/issues/11)): the presence mask, a signature and content associated data that leave out the stanzas, `SealedMessage.RemoveRecipient` / `WithoutRecipient` / `GetRecipientPresence` and `ISecureMessenger.RemoveRecipientAsync`. **Done.** This changed the v1 format again, after 0.2.0 shipped: messages sealed with 0.2.0 can't be opened by 0.3.0. The packages are pre-release (0.3.0-beta.1) while the format may still change.
 8. **Disclosure** ([#13](https://github.com/JTDev-Tech/BlazorCrypto/issues/13)): `DiscloseAsync`, `OpenDisclosureAsync`, `SealedDisclosure`, `OpenedDisclosure<T>`, the package format, flag `0x01` for key messages, tests and a test vector (section 6.8). **Done.** It adds to the v1 format without changing ordinary messages.
 9. **Recipient hints** ([#15](https://github.com/JTDev-Tech/BlazorCrypto/issues/15)): flag `0x02`, a 4-byte hint before each stanza from 4 more bytes of the key derivation, `SealOptions.RecipientHints`, tests and a test vector (section 6.2.1). **Done.** Messages without hints are unchanged.
+10. **Key rotation** ([#16](https://github.com/JTDev-Tech/BlazorCrypto/issues/16)): rotatable identities (version 0x02) with a commitment to their next keys, the next keys in the password backup, `RotateAsync`, `RevokeAsync`, `VerifyRotationAsync`, `FollowRotationsAsync`, `RotationConflictException`, tests and test vectors (sections 4.1 and 4.2). **Done.** Fixed identities, messages and existing blobs are unchanged.
 
 ## 13. Open questions
 
 - **Account recovery without the password**: a printed recovery key as a second way to unwrap the backup. Not in v1; a forgotten password means a new identity. Tracked in [#17](https://github.com/JTDev-Tech/BlazorCrypto/issues/17).
-- **Key rotation**: a signed statement from the old identity vouching for the new one would let contacts follow it automatically. Not in v1; the app can re-verify. Tracked in [#16](https://github.com/JTDev-Tech/BlazorCrypto/issues/16).
+- **Rotating to another suite** (say, from P-256 to X25519/Ed25519): a rotatable identity's next keys are in its own suite. Moving suites needs a new identity and new safety numbers.

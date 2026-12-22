@@ -128,6 +128,32 @@ using PrivateIdentity restored = await Protector.RestoreBackupAsync(backup, back
 - **Never let your server see the backup password.** If it's the login password, or the server receives it, the
   server can unwrap the keys. Use a separate passphrase, or derive the login secret separately.
 
+## Rotate an identity
+
+An identity created rotatable commits to its next keys, so contacts can follow it to them without comparing safety
+numbers again. The choice is fixed when the identity is created and is part of its fingerprint.
+
+```csharp
+using PrivateIdentity me = await Messenger.CreateIdentityAsync(CipherSuite.X25519Ed25519, extractable: true, rotatable: true);
+PasswordProtectedIdentity backup = await Protector.CreateBackupAsync(me, backupPassword);   // the only copy of the next keys
+
+// Later, for example after a device was lost: restore the backup, rotate, and send the statement to every contact.
+using PrivateIdentity restored = await Protector.RestoreBackupAsync(backup, backupPassword, extractable: true);
+IdentityRotation rotation = await Messenger.RotateAsync(restored);
+using PrivateIdentity next = rotation.NewIdentity;          // protect with a PIN and back up again, replacing the old blobs
+string statement = rotation.Statement.ToBase64Url();
+
+// A contact follows the statements from the identity it trusts.
+RotationResult latest = await Messenger.FollowRotationsAsync(trustedIdentity, statements);
+// latest.Current (seal to this), latest.IsRevoked, latest.Previous (keep: old messages are signed by them)
+```
+
+- The next keys are only in the password backup, never in the PIN blob, so a stolen device can't rotate or revoke the
+  identity. Someone with the backup **and** its password can.
+- Identities created without `rotatable: true` can't be rotated, only revoked with `RevokeAsync`.
+- Two valid statements that disagree throw `RotationConflictException`: ask the users to compare safety numbers.
+- Rotation doesn't re-encrypt anything: keep the old private identity to open messages sealed to it.
+
 ## Limits
 
 - Whoever gets a recipient's private key can open every message ever sent to it (no forward secrecy for the

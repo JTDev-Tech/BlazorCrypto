@@ -21,6 +21,78 @@ public interface ISecureMessenger
     /// </param>
     Task<PrivateIdentity> CreateIdentityAsync(CipherSuite suite, bool extractable);
 
+    /// <summary>Generates a new identity, which can be rotated later if <paramref name="rotatable"/> is set.</summary>
+    /// <param name="suite">The cipher suite.</param>
+    /// <param name="extractable">Whether the private keys can be wrapped. Must be <see langword="true"/> for a rotatable identity.</param>
+    /// <param name="rotatable">
+    /// Whether the identity commits to a second set of keys it can later rotate to with <see cref="RotateAsync"/>
+    /// (section 4.1). Fixed for the life of the identity, and covered by its fingerprint. The next keys are kept only
+    /// in the password backup (<see cref="Protection.IIdentityProtector.CreateBackupAsync"/>), never in a PIN blob,
+    /// so a stolen device can't rotate the identity. Adds 32 bytes to the public identity.
+    /// </param>
+    /// <exception cref="ArgumentException"><paramref name="rotatable"/> without <paramref name="extractable"/>.</exception>
+    Task<PrivateIdentity> CreateIdentityAsync(CipherSuite suite, bool extractable, bool rotatable);
+
+    /// <summary>
+    /// Rotates a rotatable identity to the keys it committed to, and makes the statement its contacts verify with
+    /// <see cref="VerifyRotationAsync"/> or <see cref="FollowRotationsAsync"/>.
+    /// </summary>
+    /// <param name="identity">
+    /// The identity, with <see cref="PrivateIdentity.CanRotate"/> set: just created, or restored from its
+    /// password backup with <c>extractable: true</c>. This object hands its next keys to the new identity and can't rotate again.
+    /// </param>
+    /// <param name="rotatable">
+    /// Whether the new identity commits to fresh next keys of its own. <see langword="false"/> makes this the last rotation.
+    /// </param>
+    /// <returns>
+    /// The statement and the new identity. The old identity's private keys still open messages sealed to it: keep them
+    /// (for example in a backup of the old identity) as long as its messages matter.
+    /// </returns>
+    /// <exception cref="InvalidOperationException">
+    /// The identity isn't rotatable, doesn't hold its next keys (unlocked with a PIN), or isn't extractable.
+    /// </exception>
+    Task<IdentityRotation> RotateAsync(PrivateIdentity identity, bool rotatable = true);
+
+    /// <summary>Retires an identity with no successor, with a statement its contacts verify like a rotation.</summary>
+    /// <param name="identity">
+    /// The identity. A rotatable one must hold its next keys (<see cref="PrivateIdentity.HasNextKeys"/>; they needn't
+    /// be extractable), which are retired too, so a stolen current key alone
+    /// can't revoke it. One that isn't rotatable is revoked with its own key alone.
+    /// </param>
+    /// <exception cref="InvalidOperationException">A rotatable identity that doesn't hold its next keys.</exception>
+    Task<RotationStatement> RevokeAsync(PrivateIdentity identity);
+
+    /// <summary>Checks a rotation or revocation statement and returns what it says.</summary>
+    /// <param name="statement">The statement's bytes.</param>
+    /// <remarks>
+    /// Checks that a rotation is from a rotatable identity to exactly the keys it committed to, signed by both, and
+    /// that a revocation is signed as <see cref="RevokeAsync"/> describes. It says nothing about whether the identity
+    /// is one the app trusts: compare <see cref="RotationStatement.Identity"/> with the contact's current identity, or
+    /// use <see cref="FollowRotationsAsync"/>.
+    /// </remarks>
+    /// <exception cref="MessageFormatException">The statement is malformed.</exception>
+    /// <exception cref="UnsupportedSuiteException">An identity's suite is unknown.</exception>
+    /// <exception cref="MessageAuthenticationException">
+    /// A signature is wrong, the identity isn't rotatable, or the successor isn't the committed keys.
+    /// </exception>
+    Task<RotationStatement> VerifyRotationAsync(ReadOnlyMemory<byte> statement);
+
+    /// <summary>
+    /// Verifies <paramref name="statements"/> and follows the chain of rotations from <paramref name="identity"/>,
+    /// the contact identity the app trusts, to the latest one.
+    /// </summary>
+    /// <param name="identity">The identity to start from.</param>
+    /// <param name="statements">
+    /// Rotation statements in any order. Ones about identities outside the chain are ignored, conflicts among them
+    /// included; every statement must still verify.
+    /// </param>
+    /// <exception cref="RotationConflictException">
+    /// Two valid statements disagree about one identity, or the chain loops. Don't follow either: ask the users to compare safety numbers.
+    /// </exception>
+    /// <exception cref="MessageFormatException">A statement is malformed.</exception>
+    /// <exception cref="MessageAuthenticationException">A statement doesn't verify.</exception>
+    Task<RotationResult> FollowRotationsAsync(PublicIdentity identity, IEnumerable<ReadOnlyMemory<byte>> statements);
+
     /// <summary>Serializes, signs and encrypts <paramref name="message"/> for <paramref name="recipient"/>.</summary>
     /// <typeparam name="T">The message type.</typeparam>
     /// <param name="message">The message.</param>

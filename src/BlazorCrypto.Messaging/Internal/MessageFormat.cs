@@ -70,6 +70,10 @@ internal static class MessageFormat
 
     public static ReadOnlySpan<byte> SignLabel => "BlazorCrypto.Messaging/v1/sign"u8;
 
+    public static ReadOnlySpan<byte> NextKeysLabel => "BlazorCrypto.Messaging/v1/next-keys"u8;
+
+    public static ReadOnlySpan<byte> RotationLabel => "BlazorCrypto.Messaging/v1/rotation"u8;
+
     public static int HeaderLength(CipherSuite suite) => HeaderPrefixLength + suite.AgreementKeyLength;
 
     /// <summary>The presence mask: one bit per recipient the message was sealed to, rounded up to whole bytes.</summary>

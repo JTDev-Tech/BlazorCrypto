@@ -175,3 +175,27 @@ public sealed class IncorrectPasswordException : SecureMessagingException
     {
     }
 }
+
+/// <summary>
+/// Two valid rotation statements disagree about the same identity: different successors, or one rotating and one
+/// revoking it, or a chain that comes back to an identity it already left. Only someone holding the committed next
+/// keys can make either, so the owner made both (for example from two devices) or the next keys have leaked. Don't
+/// follow either automatically: ask the users to compare safety numbers.
+/// </summary>
+public sealed class RotationConflictException : SecureMessagingException
+{
+    /// <summary>Creates an exception.</summary>
+    public RotationConflictException()
+    {
+    }
+
+    /// <summary>Creates an exception with a message.</summary>
+    public RotationConflictException(string message) : base(message)
+    {
+    }
+
+    /// <summary>Creates an exception with a message and inner exception.</summary>
+    public RotationConflictException(string message, Exception? innerException) : base(message, innerException)
+    {
+    }
+}
