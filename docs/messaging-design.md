@@ -246,11 +246,12 @@ All integers are big-endian. `||` is concatenation.
 SealedMessage = envelope || AES-256-GCM(content key, content iv, aad = header || content iv, plaintext = inner)   (16-byte tag at the end)
 
 envelope      = header || presence mask || stanza * (recipients still present) || content iv (12)
-header        = version (1, = 0x01) || suite (1) || flags (1, 0x00; 0x01 for a disclosure key message) || recipient count (1, 1..64)
+header        = version (1, = 0x01) || suite (1) || flags (1: bit 0x01 a disclosure key message, bit 0x02 recipient hints) || recipient count (1, 1..64)
              || ephemeral agreement public key (32 | 65)
 presence mask = ceil(recipient count / 8) bytes; bit i (byte i / 8, value 1 << (i % 8)) is set while recipient i's
                 stanza is present
-stanza        = AES-256-GCM(kek_i, iv_i, aad = header, plaintext = content key (32))           (48 bytes)
+stanza        = AES-256-GCM(kek_i, iv_i, aad = header, plaintext = content key (32))           (48 bytes;
+                52 with a recipient hint, 6.2.1)
 ```
 
 A message is encrypted once, with a random content key and IV, however many recipients it has. The content key is
@@ -265,8 +266,9 @@ recipient costs one key agreement and 48 bytes, not a second copy of the content
   which is cheap. The position of the stanza that opens tells the recipient its index in the signed recipient list.
 - Each stanza is bound to the header, and the content to the header and content IV, so changing the version, suite,
   flags, count, ephemeral key or IV makes opening fail. The mask and stanzas are deliberately **not** bound to the
-  content or the signature, so a recipient can be removed later (section 6.5). Flags are `0x00` for an ordinary message and
-  `0x01` for the key message of a disclosure (section 6.8); other values are rejected and reserved for later options.
+  content or the signature, so a recipient can be removed later (section 6.5). Flag bit `0x01` marks the key message of a
+  disclosure (section 6.8), and bit `0x02` a message with recipient hints (section 6.2.1); the other bits must be
+  zero and are reserved for later options.
 - More than 64 recipients is refused when sealing and when opening.
 
 ### 6.2 Key derivation
@@ -276,13 +278,40 @@ For each recipient i:
 shared_i      = ECDH / X25519 (ephemeral private key, recipient_i agreement public key)     [deriveBits, full length]
 okm_i         = HKDF-SHA-256(ikm  = shared_i,
                              salt = ephemeral public key || recipient_i agreement public key,
-                             info = "BlazorCrypto.Messaging/v1/seal" || suite, length = 44 bytes)
+                             info = "BlazorCrypto.Messaging/v1/seal" || suite, length = 48 bytes)
 kek_i, iv_i   = okm_i[0..32], okm_i[32..44]
+hint_i        = okm_i[44..48]                       (used only by messages with recipient hints, 6.2.1)
 ```
+
+HKDF's output is prefix-stable, so `kek_i` and `iv_i` are the same whether 44 or 48 bytes are derived.
 
 Every message has a fresh ephemeral key, and the salt includes each recipient's key, so every key-wrapping key is
 used exactly once and its derived IV is safe. The content key and IV come from `crypto.getRandomValues` and are used
 once. All keys are imported non-extractable, and the ephemeral key pair is discarded right after sealing.
+
+### 6.2.1 Recipient hints (optional)
+
+Without hints a recipient finds its stanza by trying each one (6.1), and an app with several identities tries each
+identity against each stanza. With `SealOptions.RecipientHints = true` the header's flag bit `0x02` is set, and
+every stanza starts with that recipient's 4-byte hint:
+
+```
+hinted stanza = hint_i (4) || AES-256-GCM(kek_i, iv_i, aad = header || hint_i, plaintext = content key (32))   (52 bytes)
+```
+
+- Opening derives `hint_i` with the key agreement it does anyway, compares it with each stanza's hint, and decrypts
+  only the stanzas whose hint matches (normally one, and none for an identity the message isn't for). A stanza whose
+  hint doesn't match is never tried, so a changed hint stops only its own recipient, like any changed stanza (6.5).
+- The hint comes from the shared secret, so without the recipient's private key it can't be computed or linked to
+  an identity. Every message has a fresh ephemeral key, so one recipient's hints in different messages look
+  unrelated. A relay learns nothing it didn't already know: how many stanzas there are.
+- 4 bytes make a false match on another recipient's stanza about 1 in 4 billion per stanza; it costs one failed
+  decryption and nothing else.
+- The hint is in the stanza's associated data, and the flag is in the header, which the stanzas, the content and the
+  signature all cover. Removing a recipient (6.5) removes the hint with the stanza. A disclosure's original (6.8)
+  keeps the header with the flag but leaves out the hints with the stanzas; its key message can have hints too.
+- Hints cost 4 bytes per recipient. The default is off, since an app with one identity and a few recipients gains
+  little.
 
 ### 6.3 Inner plaintext (only the recipients see this)
 
@@ -368,7 +397,8 @@ bytes of fixed inner fields (120 + one 32-byte recipient fingerprint) + 6 bytes 
 **271 bytes** more than the serialized content, plus 4 bytes per attachment. Each further recipient adds **80
 bytes** (a 48-byte stanza and a 32-byte fingerprint), plus a mask byte for every 8 recipients, so a message the
 sender can also open is 351 bytes larger than its content. Removing a recipient takes their 48-byte stanza out.
-Suite 2's ephemeral key is 65 bytes, so its header is 69 bytes and the one-recipient overhead is **304 bytes**; its
+Recipient hints (6.2.1) add **4 bytes per recipient**, so a hinted one-recipient message is 275 bytes larger than its
+content. Suite 2's ephemeral key is 65 bytes, so its header is 69 bytes and the one-recipient overhead is **304 bytes**; its
 signatures are 64 bytes too (IEEE P1363 `r || s`, as Web Crypto produces them).
 
 ### 6.8 Disclosing a message to a third party
@@ -497,7 +527,7 @@ OpenedDisclosure<ChatMessage> shown = await messenger.OpenDisclosureAsync(report
 | `IMessageSerializer<T>`, `JsonMessageSerializer<T>`, `Attachment`, `AttachmentCollection` | Serialization. |
 | `ISenderResolver` | Looks up a sender's `PublicIdentity` by fingerprint (the app's contact list). |
 | `IIdentityStore` | App-implemented storage for `PinProtectedIdentity` blobs on the device. |
-| `SecureMessagingOptions`, `SealOptions`, `MessagePadding` | `MaxMessageSize` (default 20 MiB), `TimeProvider`, padding, `IncludeSender`. |
+| `SecureMessagingOptions`, `SealOptions`, `MessagePadding` | `MaxMessageSize` (default 20 MiB), `TimeProvider`, padding, `IncludeSender`, `RecipientHints`. |
 | `SecureMessagingException` and derived types | Errors (section 9). |
 
 The members are `Task`-based because every operation goes through Web Crypto. Methods are generic over the message type `T`.
@@ -541,12 +571,14 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
   still opening it with a valid signature, the removed one not, every changed byte, and the errors. For key protection: PIN and password round trips, wrong PIN
   and password, the attempt limit deleting the device key, a PIN blob failing on another device, tampering with
   every blob field, iteration counts outside the bounds being rejected before PBKDF2 runs, and changing the PIN and password.
-  For disclosure: a genuine package for one or more recipients, attachments, expected identities, after a recipient
+  For recipient hints: every recipient opening a hinted message,
+  hints differing per recipient and per message, a changed or swapped hint stopping only its own recipient, every
+  changed byte, the flag set or cleared, removal, and disclosure. For disclosure: a genuine package for one or more recipients, attachments, expected identities, after a recipient
   is removed, a discloser who wasn't a recipient, a wrong or mismatched key, a forged original, every changed byte of
   the package, and packages and messages mistaken for one another.
 - **Fixed test vectors**: [`test-vectors/messaging-v1.json`](test-vectors/messaging-v1.json), for both suites:
   identities with their private keys, fingerprints, the safety number, four sealed messages (text; attachments with
-  Padmé padding; one to the recipient and the sender; the same with the recipient removed), a password backup, a PIN blob with its device key, and the recipient disclosing the message to a moderator. They are made by
+  Padmé padding; one to the recipient and the sender; the same with the recipient removed; one with recipient hints), a password backup, a PIN blob with its device key, and the recipient disclosing the message to a moderator. They are made by
   [`test-vectors/generate.py`](test-vectors/generate.py), a separate implementation of this document in Python, so
   checking the library against them compares two implementations. The browser tests open every vector as each of its recipients, unlock both
   blobs and, with internal hooks that inject the ephemeral key, content key, content IV and message ID (and a fixed
@@ -564,9 +596,9 @@ need a chunked (STREAM-style) format instead. That can come later as a new versi
 6. **Multiple recipients**: one message sealed to 1 to 64 recipients, with the content key wrapped per recipient and the signed recipient list; `SealOptions.IncludeSender` so the sender can open their own messages on other devices; `OpenedMessage<T>.RecipientFingerprints`. **Done.** It changed the v1 format before any release of the messaging package, so the version byte is still `0x01`.
 7. **Removing a recipient** ([#11](https://github.com/JTDev-Tech/BlazorCrypto/issues/11)): the presence mask, a signature and content associated data that leave out the stanzas, `SealedMessage.RemoveRecipient` / `WithoutRecipient` / `GetRecipientPresence` and `ISecureMessenger.RemoveRecipientAsync`. **Done.** This changed the v1 format again, after 0.2.0 shipped: messages sealed with 0.2.0 can't be opened by 0.3.0. The packages are pre-release (0.3.0-beta.1) while the format may still change.
 8. **Disclosure** ([#13](https://github.com/JTDev-Tech/BlazorCrypto/issues/13)): `DiscloseAsync`, `OpenDisclosureAsync`, `SealedDisclosure`, `OpenedDisclosure<T>`, the package format, flag `0x01` for key messages, tests and a test vector (section 6.8). **Done.** It adds to the v1 format without changing ordinary messages.
+9. **Recipient hints** ([#15](https://github.com/JTDev-Tech/BlazorCrypto/issues/15)): flag `0x02`, a 4-byte hint before each stanza from 4 more bytes of the key derivation, `SealOptions.RecipientHints`, tests and a test vector (section 6.2.1). **Done.** Messages without hints are unchanged.
 
 ## 13. Open questions
 
-- **Account recovery without the password**: a printed recovery key as a second way to unwrap the backup. Not in v1; a forgotten password means a new identity.
-- **Key rotation**: a signed statement from the old identity vouching for the new one would let contacts follow it automatically. Not in v1; the app can re-verify.
-- **Recipient hint**: v1 stanzas don't say who they are for, which hides that from the relay but means a recipient tries each stanza, and an app with several identities tries each identity. A short, optional recipient hint could be a flag.
+- **Account recovery without the password**: a printed recovery key as a second way to unwrap the backup. Not in v1; a forgotten password means a new identity. Tracked in [#17](https://github.com/JTDev-Tech/BlazorCrypto/issues/17).
+- **Key rotation**: a signed statement from the old identity vouching for the new one would let contacts follow it automatically. Not in v1; the app can re-verify. Tracked in [#16](https://github.com/JTDev-Tech/BlazorCrypto/issues/16).

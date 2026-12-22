@@ -147,16 +147,24 @@ def seal(suite, sender: Identity, recipients: list, case: dict) -> bytes:
     mask = bytearray((len(recipients) + 7) // 8)
     for i in range(len(recipients)):
         mask[i // 8] |= 1 << (i % 8)
+    hints = bool(case.get("flags", 0) & 0x02)
     stanzas = []
     for recipient in recipients:
         shared = suite.agree(ephemeral, recipient.agreement_public)
+        # 6.2: key-encryption key (32) || its IV (12) || recipient hint (4). HKDF output is prefix-stable, so a
+        # message without hints uses the same key and IV and ignores the last 4 bytes.
         okm = HKDF(
             algorithm=hashes.SHA256(),
-            length=44,
+            length=48,
             salt=ephemeral_public + recipient.agreement_public,
             info=SEAL_LABEL + bytes([suite.id]),
         ).derive(shared)
-        stanzas.append(AESGCM(okm[:32]).encrypt(okm[32:], content_key, header))
+        if hints:
+            # 6.2.1: hint || wrapped key, with the hint in the stanza's associated data.
+            hint = okm[44:48]
+            stanzas.append(hint + AESGCM(okm[:32]).encrypt(okm[32:44], content_key, header + hint))
+        else:
+            stanzas.append(AESGCM(okm[:32]).encrypt(okm[32:44], content_key, header))
 
     # 6.3 body.
     body = struct.pack(">I", len(content)) + content + struct.pack(">H", len(attachments))
@@ -273,6 +281,17 @@ def suite_vectors(suite) -> dict:
             "messageId": seed(f"{suite.name}/recipient-removed/message-id")[:16],
             "sentAt": 1_766_000_345_678,
         },
+        {
+            # Sealed with RecipientHints (flag 0x02): each stanza starts with a 4-byte hint.
+            "name": "recipient-hints",
+            "flags": 0x02,
+            "content": b'{"text":"find your stanza by its hint"}',
+            "attachments": [],
+            "padding": "None",
+            "recipients": ["recipient", "sender"],
+            "messageId": seed(f"{suite.name}/recipient-hints/message-id")[:16],
+            "sentAt": 1_766_000_567_890,
+        },
     ]
     parties = {"sender": alice, "recipient": bob}
     for case in cases:
@@ -291,6 +310,7 @@ def suite_vectors(suite) -> dict:
             "padding": case["padding"],
             "recipients": case["recipients"],
             "removed": case.get("removed", []),
+            "recipientHints": bool(case.get("flags", 0) & 0x02),
             "contentKey": case["contentKey"].hex(),
             "contentIv": case["contentIv"].hex(),
             "messageId": case["messageId"].hex(),

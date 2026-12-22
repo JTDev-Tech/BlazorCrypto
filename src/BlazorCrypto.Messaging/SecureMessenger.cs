@@ -102,6 +102,10 @@ public sealed partial class SecureMessenger : ISecureMessenger
         ArgumentNullException.ThrowIfNull(sender);
         CipherSuite suite = sender.Suite;
         List<PublicIdentity> to = ResolveRecipients(sender, recipients, options?.IncludeSender ?? false);
+        if (options?.RecipientHints ?? false)
+        {
+            flags |= MessageFormat.HintsFlag;
+        }
 
         MessagePadding padding = options?.Padding ?? MessagePadding.None;
         if (padding is not (MessagePadding.None or MessagePadding.Padme))
@@ -110,7 +114,7 @@ public sealed partial class SecureMessenger : ISecureMessenger
         }
 
         // Content can be at most the cap minus the fixed overhead; the writer stops the serializer at that point.
-        var content = new LimitedBufferWriter(Math.Max(0, this.options.MaxMessageSize - MessageFormat.MinMessageLength(suite, to.Count)));
+        var content = new LimitedBufferWriter(Math.Max(0, this.options.MaxMessageSize - MessageFormat.MinMessageLength(suite, to.Count, to.Count, flags)));
         byte[]? inner = null;
         byte[] contentKey = new byte[MessageFormat.KeyLength];
         try
@@ -126,7 +130,7 @@ public sealed partial class SecureMessenger : ISecureMessenger
                 innerLength = MessageFormat.PadmeLength(innerLength);
             }
 
-            long totalLength = MessageFormat.EnvelopeLength(suite, to.Count) + innerLength + MessageFormat.TagLength;
+            long totalLength = MessageFormat.EnvelopeLength(suite, to.Count, to.Count, flags) + innerLength + MessageFormat.TagLength;
             if (totalLength > this.options.MaxMessageSize)
             {
                 throw new MessageFormatException($"The sealed message would be {totalLength} bytes, more than the maximum of {this.options.MaxMessageSize}.");
@@ -395,7 +399,8 @@ public sealed partial class SecureMessenger : ISecureMessenger
         byte[] ephemeralPublic = await subtle.ExportKeyAsync(KeyFormat.Raw, ephemeral.PublicKey).ConfigureAwait(false);
         byte[] header = MessageFormat.BuildHeader(suite, recipients.Count, ephemeralPublic, flags);
 
-        var envelope = new List<byte>(MessageFormat.EnvelopeLength(suite, recipients.Count));
+        bool hints = (flags & MessageFormat.HintsFlag) != 0;
+        var envelope = new List<byte>(MessageFormat.EnvelopeLength(suite, recipients.Count, recipients.Count, flags));
         envelope.AddRange(header);
         envelope.AddRange(MessageFormat.BuildMask(recipients.Count));
         foreach (PublicIdentity recipient in recipients)
@@ -403,9 +408,10 @@ public sealed partial class SecureMessenger : ISecureMessenger
             CryptoKey recipientKey = await recipient.GetAgreementKeyAsync(subtle).ConfigureAwait(false);
             CryptoKey kek;
             byte[] iv;
+            byte[] hint;
             try
             {
-                (kek, iv) = await DeriveMessageKeyAsync(suite, ephemeral.PrivateKey, recipientKey, ephemeralPublic, recipient.AgreementKey).ConfigureAwait(false);
+                (kek, iv, hint) = await DeriveMessageKeyAsync(suite, ephemeral.PrivateKey, recipientKey, ephemeralPublic, recipient.AgreementKey).ConfigureAwait(false);
             }
             catch (WebCryptoException ex)
             {
@@ -414,7 +420,14 @@ public sealed partial class SecureMessenger : ISecureMessenger
 
             using (kek)
             {
-                byte[] stanza = await subtle.EncryptAsync(new AesGcmParams(iv) { AdditionalData = header }, kek, contentKey).ConfigureAwait(false);
+                // Section 6.2.1: a hinted stanza is hint || wrapped key, with the hint in the associated data.
+                byte[] aad = hints ? MessageFormat.StanzaAad(header, hint) : header;
+                byte[] stanza = await subtle.EncryptAsync(new AesGcmParams(iv) { AdditionalData = aad }, kek, contentKey).ConfigureAwait(false);
+                if (hints)
+                {
+                    envelope.AddRange(hint);
+                }
+
                 envelope.AddRange(stanza);
             }
         }
@@ -492,9 +505,10 @@ public sealed partial class SecureMessenger : ISecureMessenger
             {
                 CryptoKey kek;
                 byte[] iv;
+                byte[] hint;
                 try
                 {
-                    (kek, iv) = await DeriveMessageKeyAsync(suite, recipient.AgreementKey, ephemeralKey, ephemeralPublic, recipient.PublicIdentity.AgreementKey).ConfigureAwait(false);
+                    (kek, iv, hint) = await DeriveMessageKeyAsync(suite, recipient.AgreementKey, ephemeralKey, ephemeralPublic, recipient.PublicIdentity.AgreementKey).ConfigureAwait(false);
                 }
                 catch (WebCryptoException ex)
                 {
@@ -503,12 +517,20 @@ public sealed partial class SecureMessenger : ISecureMessenger
                 }
 
                 // Stanzas don't say whom they are for, so the recipient tries each: only its own one authenticates.
+                // With hints, only the stanzas whose hint matches this identity's are tried (section 6.2.1).
                 using (kek)
                 {
-                    var parameters = new AesGcmParams(iv) { AdditionalData = header };
+                    var parameters = new AesGcmParams(iv) { AdditionalData = envelope.HasHints ? MessageFormat.StanzaAad(header, hint) : header };
+                    int hintLength = envelope.HasHints ? MessageFormat.HintLength : 0;
                     for (int position = 0; position < envelope.PresentIndices.Length && contentKey is null; position++)
                     {
-                        ReadOnlyMemory<byte> stanza = sealedMessage.Slice(envelope.StanzaOffset(position), MessageFormat.StanzaLength);
+                        int offset = envelope.StanzaOffset(position);
+                        if (envelope.HasHints && !sealedMessage.Span.Slice(offset, hintLength).SequenceEqual(hint))
+                        {
+                            continue;
+                        }
+
+                        ReadOnlyMemory<byte> stanza = sealedMessage.Slice(offset + hintLength, MessageFormat.StanzaLength);
                         try
                         {
                             contentKey = await subtle.DecryptAsync(parameters, kek, stanza).ConfigureAwait(false);
@@ -598,7 +620,7 @@ public sealed partial class SecureMessenger : ISecureMessenger
     }
 
     /// <summary>X25519 or ECDH, then HKDF-SHA-256 to a non-extractable AES-256-GCM key and a 12-byte IV (section 6.2).</summary>
-    private async Task<(CryptoKey Key, byte[] Iv)> DeriveMessageKeyAsync(
+    private async Task<(CryptoKey Key, byte[] Iv, byte[] Hint)> DeriveMessageKeyAsync(
         CipherSuite suite,
         CryptoKey privateKey,
         CryptoKey publicKey,
@@ -612,14 +634,15 @@ public sealed partial class SecureMessenger : ISecureMessenger
         {
             using CryptoKey ikm = await subtle.ImportKeyAsync(KeyFormat.Raw, shared, NamedAlgorithm.Hkdf, false, KeyUsages.DeriveBits).ConfigureAwait(false);
             var hkdf = new HkdfParams(DigestAlgorithm.Sha256, salt, MessageFormat.HkdfInfo(suite));
-            okm = await subtle.DeriveBitsAsync(hkdf, ikm, (MessageFormat.KeyLength + MessageFormat.IvLength) * 8).ConfigureAwait(false);
+            // HKDF output is prefix-stable, so the key and IV are the same whether or not the message has hints.
+            okm = await subtle.DeriveBitsAsync(hkdf, ikm, MessageFormat.KeyDerivationLength * 8).ConfigureAwait(false);
             CryptoKey key = await subtle.ImportKeyAsync(
                 KeyFormat.Raw,
                 okm.AsMemory(0, MessageFormat.KeyLength),
                 NamedAlgorithm.AesGcm,
                 false,
                 KeyUsages.Encrypt | KeyUsages.Decrypt).ConfigureAwait(false);
-            return (key, okm[MessageFormat.KeyLength..]);
+            return (key, okm[MessageFormat.KeyLength..(MessageFormat.KeyLength + MessageFormat.IvLength)], okm[(MessageFormat.KeyLength + MessageFormat.IvLength)..]);
         }
         finally
         {

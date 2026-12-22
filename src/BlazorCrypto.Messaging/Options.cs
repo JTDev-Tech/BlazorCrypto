@@ -24,6 +24,14 @@ public sealed class SealOptions
     /// another device. Default <see langword="false"/>. Adds about 80 bytes; the content is encrypted only once.
     /// </summary>
     public bool IncludeSender { get; init; }
+
+    /// <summary>
+    /// Whether each recipient's wrapped key starts with a 4-byte hint that only that recipient can compute, so opening
+    /// tries only the matching stanza instead of every one. Default <see langword="false"/>. Adds 4 bytes per recipient.
+    /// A hint comes from the key agreement with the message's own ephemeral key, so without the recipient's private
+    /// key it says nothing about who the recipient is, and hints of different messages can't be linked (section 6.2.1).
+    /// </summary>
+    public bool RecipientHints { get; init; }
 }
 
 /// <summary>Padding applied before encryption.</summary>

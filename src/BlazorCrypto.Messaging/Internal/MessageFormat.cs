@@ -23,8 +23,20 @@ internal static class MessageFormat
     /// <summary>Flags of an ordinary message.</summary>
     public const byte NoFlags = 0x00;
 
-    /// <summary>Flags of the key message inside a disclosure package (section 6.8).</summary>
+    /// <summary>Flag bit of the key message inside a disclosure package (section 6.8). The message's kind.</summary>
     public const byte DisclosureFlag = 0x01;
+
+    /// <summary>Flag bit of a message whose stanzas each start with a recipient hint (section 6.2.1).</summary>
+    public const byte HintsFlag = 0x02;
+
+    /// <summary>Every flag bit v1 knows; the others must be zero.</summary>
+    public const byte KnownFlags = DisclosureFlag | HintsFlag;
+
+    /// <summary>The recipient hint before each stanza of a hinted message.</summary>
+    public const int HintLength = 4;
+
+    /// <summary>The key-agreement output: key-encryption key, its IV and the recipient hint.</summary>
+    public const int KeyDerivationLength = KeyLength + IvLength + HintLength;
 
     /// <summary>The most recipients one message can have.</summary>
     public const int MaxRecipients = 64;
@@ -64,8 +76,14 @@ internal static class MessageFormat
     public static int MaskLength(int recipientCount) => (recipientCount + 7) / 8;
 
     /// <summary>Everything before the ciphertext: header, presence mask, the stanzas still present and the content IV.</summary>
-    public static int EnvelopeLength(CipherSuite suite, int recipientCount, int presentCount) =>
-        HeaderLength(suite) + MaskLength(recipientCount) + (presentCount * StanzaLength) + IvLength;
+    public static int EnvelopeLength(CipherSuite suite, int recipientCount, int presentCount, byte flags = NoFlags) =>
+        HeaderLength(suite) + MaskLength(recipientCount) + (presentCount * StanzaSize(flags)) + IvLength;
+
+    /// <summary>The bytes each present recipient takes in the envelope: the stanza, with its hint if the message has hints.</summary>
+    public static int StanzaSize(byte flags) => ((flags & HintsFlag) != 0 ? HintLength : 0) + StanzaLength;
+
+    /// <summary>A stanza's associated data: <c>header</c>, then the stanza's hint if the message has hints.</summary>
+    public static byte[] StanzaAad(ReadOnlySpan<byte> header, ReadOnlySpan<byte> hint) => [.. header, .. hint];
 
     /// <summary>The envelope of a message with every recipient still present.</summary>
     public static int EnvelopeLength(CipherSuite suite, int recipientCount) => EnvelopeLength(suite, recipientCount, recipientCount);
@@ -77,8 +95,8 @@ internal static class MessageFormat
     public static int MinMessageLength(CipherSuite suite, int recipientCount = 1) => MinMessageLength(suite, recipientCount, recipientCount);
 
     /// <summary>The smallest possible sealed message with <paramref name="presentCount"/> of its recipients still present.</summary>
-    public static int MinMessageLength(CipherSuite suite, int recipientCount, int presentCount) =>
-        EnvelopeLength(suite, recipientCount, presentCount) + InnerFixedLength(suite, recipientCount) + MinBodyLength + TagLength;
+    public static int MinMessageLength(CipherSuite suite, int recipientCount, int presentCount, byte flags = NoFlags) =>
+        EnvelopeLength(suite, recipientCount, presentCount, flags) + InnerFixedLength(suite, recipientCount) + MinBodyLength + TagLength;
 
     public static byte[] BuildHeader(CipherSuite suite, int recipientCount, ReadOnlySpan<byte> ephemeralPublicKey, byte flags = NoFlags)
     {
@@ -102,7 +120,9 @@ internal static class MessageFormat
     }
 
     /// <summary>Checks the version, suite, flags and recipient count at the start of a message or disclosed original.</summary>
-    private static (CipherSuite Suite, int RecipientCount) ParseHeaderPrefix(ReadOnlySpan<byte> message, byte expectedFlags)
+    /// <param name="message">The message.</param>
+    /// <param name="expectedKind"><see cref="NoFlags"/> for an ordinary message, <see cref="DisclosureFlag"/> for a key message.</param>
+    private static (CipherSuite Suite, int RecipientCount, byte Flags) ParseHeaderPrefix(ReadOnlySpan<byte> message, byte expectedKind)
     {
         if (message.Length < HeaderPrefixLength)
         {
@@ -117,14 +137,17 @@ internal static class MessageFormat
         }
 
         CipherSuite suite = CipherSuite.FromId(message[1]);
-        if (message[2] != expectedFlags)
+        byte flags = message[2];
+        if ((flags & ~KnownFlags) != 0)
         {
-            throw new MessageFormatException(message[2] switch
-            {
-                DisclosureFlag => "This is the key message of a disclosure package, not an ordinary message.",
-                NoFlags => "This is an ordinary message, not the key message of a disclosure package.",
-                _ => $"Unknown message flags 0x{message[2]:x2}.",
-            });
+            throw new MessageFormatException($"Unknown message flags 0x{flags:x2}.");
+        }
+
+        if ((flags & DisclosureFlag) != expectedKind)
+        {
+            throw new MessageFormatException(expectedKind == NoFlags
+                ? "This is the key message of a disclosure package, not an ordinary message."
+                : "This is an ordinary message, not the key message of a disclosure package.");
         }
 
         int recipientCount = message[3];
@@ -133,7 +156,7 @@ internal static class MessageFormat
             throw new MessageFormatException($"The message has {recipientCount} recipients; it must have 1 to {MaxRecipients}.");
         }
 
-        return (suite, recipientCount);
+        return (suite, recipientCount, flags);
     }
 
     /// <summary>
@@ -150,7 +173,7 @@ internal static class MessageFormat
     /// <returns>The suite, the recipient count, and the header length (the IV follows it).</returns>
     public static (CipherSuite Suite, int RecipientCount, int HeaderLength) ParseOriginal(ReadOnlySpan<byte> original)
     {
-        (CipherSuite suite, int recipientCount) = ParseHeaderPrefix(original, NoFlags);
+        (CipherSuite suite, int recipientCount, _) = ParseHeaderPrefix(original, NoFlags);
         int headerLength = HeaderLength(suite);
         if (original.Length < headerLength + IvLength + InnerFixedLength(suite, recipientCount) + MinBodyLength + TagLength)
         {
@@ -174,12 +197,12 @@ internal static class MessageFormat
 
     /// <summary>Reads and checks the header and presence mask at the start of a sealed message.</summary>
     /// <exception cref="MessageFormatException">
-    /// Unknown version, non-zero flags, a bad recipient count, a bad presence mask or too short.
+    /// Unknown version, unknown flags or another kind of message, a bad recipient count, a bad presence mask or too short.
     /// </exception>
     /// <exception cref="UnsupportedSuiteException">Unknown suite.</exception>
-    public static Envelope ParseEnvelope(ReadOnlySpan<byte> message, byte expectedFlags = NoFlags)
+    public static Envelope ParseEnvelope(ReadOnlySpan<byte> message, byte expectedKind = NoFlags)
     {
-        (CipherSuite suite, int recipientCount) = ParseHeaderPrefix(message, expectedFlags);
+        (CipherSuite suite, int recipientCount, byte flags) = ParseHeaderPrefix(message, expectedKind);
         int headerLength = HeaderLength(suite);
         int maskLength = MaskLength(recipientCount);
         if (message.Length < headerLength + maskLength)
@@ -209,12 +232,12 @@ internal static class MessageFormat
             throw new MessageFormatException("Every recipient has been removed from the message.");
         }
 
-        if (message.Length < MinMessageLength(suite, recipientCount, present.Count))
+        if (message.Length < MinMessageLength(suite, recipientCount, present.Count, flags))
         {
             throw new MessageFormatException("The message is too short.");
         }
 
-        return new Envelope(suite, recipientCount, [.. present]);
+        return new Envelope(suite, recipientCount, [.. present], flags);
     }
 
     /// <summary>
@@ -242,7 +265,7 @@ internal static class MessageFormat
         }
 
         int stanzaOffset = envelope.StanzaOffset(position);
-        byte[] result = [.. message[..stanzaOffset], .. message[(stanzaOffset + StanzaLength)..]];
+        byte[] result = [.. message[..stanzaOffset], .. message[(stanzaOffset + envelope.StanzaSize)..]];
         result[envelope.HeaderLength + (index / 8)] &= (byte)~(1 << (index % 8));
         return result;
     }
@@ -441,15 +464,22 @@ internal sealed record InnerMessage(
 /// <param name="Suite">The cipher suite.</param>
 /// <param name="RecipientCount">How many recipients the message was sealed to, removed ones included.</param>
 /// <param name="PresentIndices">The indexes, in sealing order, of the recipients whose stanzas are still present.</param>
-internal sealed record Envelope(CipherSuite Suite, int RecipientCount, int[] PresentIndices)
+/// <param name="Flags">The header's flags.</param>
+internal sealed record Envelope(CipherSuite Suite, int RecipientCount, int[] PresentIndices, byte Flags = MessageFormat.NoFlags)
 {
     public int HeaderLength => MessageFormat.HeaderLength(Suite);
 
-    public int Length => MessageFormat.EnvelopeLength(Suite, RecipientCount, PresentIndices.Length);
+    /// <summary>Whether each stanza starts with a recipient hint.</summary>
+    public bool HasHints => (Flags & MessageFormat.HintsFlag) != 0;
+
+    /// <summary>The bytes each present recipient takes: hint (if any) and stanza.</summary>
+    public int StanzaSize => MessageFormat.StanzaSize(Flags);
+
+    public int Length => MessageFormat.EnvelopeLength(Suite, RecipientCount, PresentIndices.Length, Flags);
 
     /// <summary>Where the content IV starts.</summary>
     public int IvOffset => Length - MessageFormat.IvLength;
 
     /// <summary>Where the stanza at <paramref name="position"/> among the present ones starts.</summary>
-    public int StanzaOffset(int position) => HeaderLength + MessageFormat.MaskLength(RecipientCount) + (position * MessageFormat.StanzaLength);
+    public int StanzaOffset(int position) => HeaderLength + MessageFormat.MaskLength(RecipientCount) + (position * StanzaSize);
 }
